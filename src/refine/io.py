@@ -1,0 +1,405 @@
+from pathlib import Path
+from typing import NamedTuple, Optional, Tuple, Union
+
+import dask.array as da
+import numpy as np
+import xarray as xr
+from dask.delayed import delayed
+from PIL import Image
+
+# Mapping from ENVI header data type codes to NumPy dtype codes.
+ENVI_DTYPE_MAP = {
+    "1": "u1",
+    "2": "i2",
+    "3": "i4",
+    "4": "f4",
+    "5": "f8",
+    "9": "c8",
+    "12": "u2",
+    "13": "u4",
+    "14": "i8",
+    "15": "u8",
+}
+
+
+class ImageShape(NamedTuple):
+    """Image dimensions in ENVI order
+
+    Attributes:
+        lines (int): number of lines
+        bands (int): number of bands
+        samples (int) number of samples
+    """
+
+    lines: int
+    bands: int
+    samples: int
+
+
+def _read_hdr(filepath: Union[str, Path]) -> dict:
+    """Reads and parses ENVI hearder (.hdr) file.
+
+    Reads ENVI (.hdr) file line by line. Skips the first
+    banner line that contains just "ENVI" string. Then splits the line
+    based on "=" to key and value. Multiline values between "{" and "}"
+    are identified and saved as lists. Returns a header dictionary that contains
+    key and value pairs.
+
+    Args:
+        filepath (str | Path): Path to the .hdr file.
+
+    Returns:
+        header (dict): A dictionary of header key/value pairs. Scalar values are stored
+            as strings; brace blocks are stored as lists of strings.
+
+    Note:
+        - This is a minimal parser. Values in returned dictionary will be either
+            strings or list of strings.
+
+    """
+    with open(filepath, "r") as file:
+        content = file.read().split("\n")
+    header = {}
+    for row in content[1:]:
+        if "=" in row:
+            parts = row.split("=")
+            key = parts[0].strip()
+            value = parts[1].strip()
+            if value == "{":
+                header[key] = []
+            else:
+                header[key] = value
+        else:
+            value = row
+            if value != "}":
+                if len(value) > 0:
+                    header[key].append(value.rstrip(","))
+
+    return header
+
+
+@delayed
+def _load_mmap_chunk(
+    filepath: Union[str, Path],
+    shape: Tuple,
+    dtype: np.dtype,
+) -> np.ndarray:
+    """Return a NumPy slice from a memory-mapped file (delayed).
+
+    Opens a given binary file in a read-only mode and returns
+    slice of the given file. This function is decorated
+    with dask.delayed so it builds a lazy task to be executed at compute
+    time on a worker.
+
+    Args:
+        filename (str | Path): Path to the binary file containing the array.
+        shape (Tuple): Full array shape to interpret the file bytes.
+        dtype (np.dtype): Numpy data type.
+        sl (slice): Dask keyword argument that dask uses for slicing
+
+    Returns:
+        numpy.ndarray: The sliced array materialized from the memmap.
+    """
+
+    data = np.memmap(filename=filepath, dtype=dtype, mode="r", shape=shape)
+
+    return data
+
+
+def _parse_dtype(header: dict) -> np.dtype:
+    """Parses the data type from the header dictionary.
+
+    Args:
+        header (dict): ENVI header info as dictionary.
+    Returns:
+        npy_dtype (np.dtype): Numpy data type.
+    """
+    data_type = header["data type"]
+    byte_order = header.get("byte order", "0")
+    prefix = "<" if byte_order == "0" else ">"
+    npy_dtype = prefix + ENVI_DTYPE_MAP[data_type]
+
+    return np.dtype(npy_dtype)
+
+
+def _parse_shape(header: dict) -> ImageShape:
+    """Parses the hyperspectral image shape from the header dictionary.
+
+    Args:
+        header (dict): ENVI header infor as dictionary.
+
+    Returns:
+        ImageShape: NamedTuple that contains hyperspectral image shape in form
+                    of (lines, bands, samples).
+    """
+    lines = int(header["lines"])
+    samples = int(header["samples"])
+    bands = int(header["bands"])
+
+    return ImageShape(lines=lines, bands=bands, samples=samples)
+
+
+def _read_img(
+    img_path: Union[str, Path], img_shape: ImageShape, npy_dtype: np.dtype
+) -> da.Array:
+    """Reads the hyperspectral image file
+
+    Args:
+        img_path (Union[str, Path]): Path to the hyperspectral image.
+        img_shape (NamedTuple): Shape of the hyperspectral image.
+        npy_dtype (np.dtype): Data type of the hyperspectral image.
+
+    Returns:
+        Array: Hyperspectral image as dask array.
+
+    Note:
+        Image is transformed so that its origin (shallowest depth) is at
+        bottom left corner.
+    """
+    img_path = Path(img_path)
+
+    mmap_chunk = _load_mmap_chunk(
+        filepath=img_path,
+        shape=img_shape,
+        dtype=npy_dtype,
+    )
+    img_dask = da.from_delayed(mmap_chunk, shape=img_shape, dtype=npy_dtype)
+
+    # Rearrange dimensions to (lines, samples, bands)
+    img_dask = img_dask.transpose(0, 2, 1)
+    # Flip along sample axis (mirror)
+    img_dask = img_dask[:, ::-1, :]
+
+    return img_dask
+
+
+def _assemble_dataset(
+    img_dask: da.Array,
+    img_shape: ImageShape,
+    wavelengths: list,
+    box_num: int,
+    fname: str,
+    hole_num: Optional[int] = None,
+    img_mask: Optional[np.ndarray] = None,
+) -> xr.Dataset:
+    """Assembles xarray dataset from the given inputs.
+
+    Args:
+        img_dask (da.Array): Hyperspectral image as Dask array.
+        img_shape (ImageShape): Shape of the hyperspectral image.
+        wavelengths (list): List of wavelength values that correspond to bands.
+        box_num (int): Integer id for corebox.
+        hole_num (int): Integer id for drillhole.
+        fname (str): Filename without the suffix.
+        img_mask (np.ndarray, optional): Mask image as numpy array.
+
+    Returns:
+        ds (xr.Dataset): Xarray dataset that contains data from the single core box.
+    """
+    # Add box dimension
+    img4d = img_dask[np.newaxis, ...]  # shape: (1, line, sample, bands)
+
+    coords = {
+        "box": (("box",), np.array([box_num])),
+        "line": np.arange(img_shape.lines),
+        "sample": np.arange(img_shape.samples),
+        "wl": np.array(wavelengths),
+    }
+
+    coords["fname"] = (("box",), np.array([fname]))
+
+    if hole_num is not None:
+        coords["hole"] = (("box",), np.array([hole_num]))
+
+    ds = xr.Dataset(
+        data_vars={"reflectance": (("box", "line", "sample", "wl"), img4d)},
+        coords=coords,
+    )
+    if img_mask:
+        ds["mask"] = (("box", "line", "sample"), img_mask[np.newaxis, ...])
+
+    return ds
+
+
+def _get_trimmed_shape(file_paths: list) -> ImageShape:
+    """Gets the shape of the smallest corebox.
+
+    Coreboxes can have slightly different dimensions (few pixel differences).
+    This function evaluates list of corebox headers to get the smallest corebox shape.
+    This this smallest corebox size can then be used as common shape for multi corebox dataset.
+
+    Args:
+        file_paths (Union[str, Path]): List of ENVI header files.
+
+    Returns:
+        ImageShape (NamedTuple): Named tuple that contains the smallest corebox shape
+    """
+    headers = [_read_hdr(f) for f in file_paths]
+    shapes = [_parse_shape(h) for h in headers]
+
+    shapes_arr = np.vstack(shapes)
+    shapes_min = ImageShape(*shapes_arr.min(axis=0))
+
+    return shapes_min
+
+
+def _infer_mask_id(mask_img: np.ndarray) -> int:
+    """Infers the integer that will be used as mask value.
+
+    It is assumed that majority of the mask pixels represent the drill core.
+    Therefore the majority value will be returned.
+
+    Args:
+        mask_img (np.ndarray): Mask image as nympy array.
+
+    Returns:
+        int: Mask value as integer.
+    """
+    values, counts = np.unique(mask_img, return_counts=True)
+    return int(values[np.argmax(counts)])
+
+
+def select_files(
+    root: Union[str, Path],
+    incl_terms: Optional[Union[str, list]] = None,
+    excl_terms: Optional[Union[str, list]] = None,
+    file_extension: str = "hdr",
+) -> list:
+    """Helper function to filter list of filepaths.
+
+    With this helper function it is possible to filter filepaths by giving the path to the
+    root folder, and terms that the path should contain (incl_terms) or not contain (excl_terms).
+    hdr is used as default file extension.
+    Args:
+        root (Union[str, Path]): Path to the root folder that contains all of the data.
+        incl_terms (Optional[Union[str, list]], optional): Term(s) that should be within filepath.
+        excl_terms (Optional[Union[str, list]], optional): Term(s) tha should not be within filepath.
+        file_extension (str, optional): Filetype. Defaults to "hdr".
+
+    Returns:
+        list: list that contains filtered filepaths.
+    """
+    root = Path(root)
+
+    incl_terms = [incl_terms] if isinstance(incl_terms, str) else incl_terms
+    excl_terms = [excl_terms] if isinstance(excl_terms, str) else excl_terms
+
+    paths = []
+    for fp in root.rglob("*." + file_extension):
+        fp_lower = fp.as_posix().lower()
+        inc = tuple(t.lower() for t in (incl_terms or ()))
+        exc = tuple(t.lower() for t in (excl_terms or ()))
+
+        keep = True
+
+        if inc and not all(term in fp_lower for term in inc):
+            keep = False
+
+        if exc and any(term in fp_lower for term in exc):
+            keep = False
+        if keep:
+            paths.append(Path(fp))
+
+    return paths
+
+
+def open_dataset(
+    hdr_path: Union[str, Path],
+    box_num: int = 0,
+    hole_num: Optional[int] = None,
+    mask_path: Optional[Union[str, Path]] = None,
+    mask_id: Optional[int] = None,
+) -> xr.Dataset:
+    """Opens single corebox as xarray dataset.
+
+    Args:
+        hdr_path (Union[str, Path]): Path to the hdr file
+        box_num (int, optional): Integer id for the corebox. Defaults to 0.
+        hole_num (Optional[int], optional): Integer id for the drill hole. Defaults to None.
+        mask_path (Optional[Union[str, Path]], optional): Path to the mask file. Defaults to None.
+        mask_id (Optional[int], optional): Integer value used for masking. Defaults to None.
+
+    Returns:
+        xr.Dataset: Dataset that contains data from the single corebox
+    """
+    hdr_path = Path(hdr_path)
+    fname = hdr_path.stem
+    header = _read_hdr(hdr_path)
+    img_shape = _parse_shape(header)
+    npy_dtype = _parse_dtype(header=header)
+
+    img_path = hdr_path.with_suffix(".img")
+    img_dask = _read_img(img_path, img_shape, npy_dtype)
+
+    wavelengths = [float(w) for w in header["wavelength"]]
+
+    if mask_path is not None:
+        mask = np.array(Image.open(str(mask_path))) == mask_id
+        # orientation fix, relates to the flip made in _read_img()
+        mask = np.flip(mask, axis=1)
+        if mask_id is None:
+            mask_id = _infer_mask_id(mask)
+    else:
+        mask = None
+
+    ds = _assemble_dataset(
+        img_dask=img_dask,
+        img_shape=img_shape,
+        wavelengths=wavelengths,
+        box_num=box_num,
+        hole_num=hole_num,
+        fname=fname,
+        img_mask=mask,
+    )
+
+    return ds
+
+
+def open_mfdataset(
+    file_paths: list,
+    box_nums: Optional[list] = None,
+    hole_nums: Optional[list] = None,
+    mask_paths: Optional[list] = None,
+    mask_id: Optional[int] = None,
+) -> xr.Dataset:
+    """Open multiple coreboxes as xarray dataset.
+
+    Opens xarray dataset that is composed from multiple hyperspectral corebox images.
+    Integer id's can be given to identify each corebox uniquely (e.g., hole=10, box=3)
+
+    Args:
+        file_paths (list): list of filepaths to ENVI .hdr files
+        box_nums (Optional[list], optional): List of corebox ids corresponding to filepaths Defaults to None.
+        hole_nums (Optional[list], optional): List of holeids corresponding to filepaths. Defaults to None.
+        mask_paths (Optional[list], optional): List of maskpaths corresponding to filepaths. Defaults to None.
+        mask_id (Optional[int], optional): Integer value that is selected for masking. Defaults to None.
+
+    Returns:
+        xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
+    """
+    crop_size = _get_trimmed_shape(file_paths=file_paths)
+
+    if mask_paths is None:
+        mask_paths = [None] * len(file_paths)
+
+    if hole_nums is None:
+        hole_nums = [None] * len(file_paths)
+
+    if box_nums is None:
+        box_nums = list(range(len(file_paths)))
+
+    datasets = []
+    for file, box_num, hole_num, mask in zip(
+        file_paths, box_nums, hole_nums, mask_paths, strict=True
+    ):
+        ds = open_dataset(
+            file, box_num=box_num, hole_num=hole_num, mask_path=mask, mask_id=mask_id
+        )
+        trimmed_ds = ds.isel(
+            line=slice(0, crop_size.lines), sample=slice(0, crop_size.samples)
+        )
+        datasets.append(trimmed_ds)
+
+    ds = xr.concat(datasets, dim="box")
+
+    return ds

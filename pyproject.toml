@@ -1,0 +1,112 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "refine"
+version = "2026.2.4"
+description = 'Python package for hyperspectral drill core analysis'
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = []
+authors = [
+  { name = "Juho Laitala", email = "juho.laitala@gtk.fi" },
+  { name="Kati Laakso", email="kati.laakso@gtk.fi" },
+  { name="Fahimeh Farahnakian", email="fahimeh.farahnakian@gtk.fi" },
+  { name = "Emmu Taivalsaari", email = "emmu.taivalsaari@gtk.fi" },
+
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Programming Language :: Python :: Implementation :: PyPy",
+]
+
+[project.urls]
+Documentation = "https://github.com/gtkfi/refine"
+Issues = "https://github.com/gtkfi/refine"
+Source = "https://github.com/gtkfi/refine"
+
+[tool.hatch.version]
+path = "src/refine/__about__.py"
+
+[tool.hatch.envs.types]
+extra-dependencies = [
+  "mypy>=1.0.0",
+]
+[tool.hatch.envs.types.scripts]
+check = "mypy --install-types --non-interactive {args:src/refine tests}"
+
+[tool.hatch.envs.default]
+dependencies = [
+  "numpy>=1.26.4",
+  "dask>=2024.7.1",
+  "xarray>=2024.6.0",
+  "pillow>=10.4.0",
+  "scikit-image>=0.25.2",
+  "numba>=0.61.2",
+  "pandas>=2.2.3",
+  "distributed>=2026.1.2",
+  "matplotlib>=3.10.8",
+  "zarr>=3.1.5"
+]
+
+[tool.hatch.envs.dev]
+dependencies = [
+  "notebook",
+  "ipykernel",
+  "ruff",
+  "numpy>=1.26.4",
+  "dask>=2024.7.1",
+  "xarray>=2024.6.0",
+  "pillow>=10.4.0",
+  "scikit-image>=0.25.2",
+  "numba>=0.61.2",
+  "pandas>=2.2.3",
+  "distributed>=2026.1.2",
+  "matplotlib>=3.10.8",
+  "zarr>=3.1.5"
+]
+
+[tool.coverage.run]
+source_pkgs = ["refine", "tests"]
+branch = true
+parallel = true
+omit = [
+  "src/refine/__about__.py",
+]
+
+[tool.coverage.paths]
+refine = ["src/refine", "*/refine/src/refine"]
+tests = ["tests", "*/refine/tests"]
+
+[tool.coverage.report]
+exclude_lines = [
+  "no cov",
+  "if __name__ == .__main__.:",
+  "if TYPE_CHECKING:",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+exclude = [
+    ".git",
+    ".mypy_cache",
+    ".ruff_cache",
+    "__pycache__",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "ANN"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false

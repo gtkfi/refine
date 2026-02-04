@@ -1,0 +1,5 @@
+notebook/
+dist/
+.hatch/
+__pycache__/
+test_output/
