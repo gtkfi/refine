@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="47.360416mm"
+   height="34.660416mm"
+   viewBox="0 0 47.360416 34.660416"
+   version="1.1"
+   id="svg1"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <defs
+     id="defs1" />
+  <g
+     id="layer1"
+     transform="translate(-4.1772125,-7.0058496)">
+    <g
+       transform="matrix(0.26458333,0,0,0.26458333,-85.251953,-54.377483)"
+       id="g12">
+      <rect
+         x="339"
+         y="233"
+         width="177"
+         height="129"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#156082"
+         id="rect1" />
+      <rect
+         x="346"
+         y="240"
+         width="162"
+         height="15"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect2" />
+      <rect
+         x="346"
+         y="264"
+         width="163"
+         height="16"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect3" />
+      <rect
+         x="346"
+         y="289"
+         width="163"
+         height="16"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect4" />
+      <rect
+         x="346"
+         y="314"
+         width="163"
+         height="16"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect5" />
+      <rect
+         x="346"
+         y="339"
+         width="163"
+         height="16"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect6" />
+      <rect
+         x="346"
+         y="243"
+         width="153"
+         height="9"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f2aa84"
+         id="rect7" />
+      <rect
+         x="346"
+         y="267"
+         width="100"
+         height="9"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#c04f15"
+         id="rect8" />
+      <rect
+         x="346"
+         y="342"
+         width="142"
+         height="9"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#fbe3d6"
+         id="rect9" />
+      <rect
+         x="346"
+         y="292"
+         width="153"
+         height="10"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f6c6ad"
+         id="rect10" />
+      <rect
+         x="346"
+         y="317"
+         width="130"
+         height="10"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f2aa84"
+         id="rect11" />
+      <rect
+         x="343"
+         y="287"
+         width="168"
+         height="21"
+         fill="#156082"
+         id="rect12" />
+      <text
+         fill="#ffffff"
+         font-family="'Lucida Console', 'Lucida Console_MSFontService', sans-serif"
+         font-weight="700"
+         font-stretch="semi-condensed"
+         font-size="37px"
+         transform="translate(357.413,308)"
+         id="text12">REFINE</text>
+    </g>
+  </g>
+</svg>
