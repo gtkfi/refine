@@ -215,7 +215,7 @@ def _assemble_dataset(
         data_vars={"reflectance": (("box", "line", "sample", "wl"), img4d)},
         coords=coords,
     )
-    if img_mask:
+    if img_mask is not None:
         ds["mask"] = (("box", "line", "sample"), img_mask[np.newaxis, ...])
 
     return ds
@@ -307,7 +307,6 @@ def open_dataset(
     hdr_path: Union[str, Path],
     box_num: int = 0,
     hole_num: Optional[int] = None,
-    mask_path: Optional[Union[str, Path]] = None,
     mask_id: Optional[int] = None,
 ) -> xr.Dataset:
     """Opens single corebox as xarray dataset.
@@ -333,12 +332,21 @@ def open_dataset(
 
     wavelengths = [float(w) for w in header["wavelength"]]
 
-    if mask_path is not None:
-        mask = np.array(Image.open(str(mask_path))) == mask_id
+    if mask_id is not None:
+        mask_path = hdr_path.with_suffix(".png")
+        try:
+            mask = np.array(Image.open(str(mask_path)))
+
+        except FileNotFoundError as err:
+            raise FileNotFoundError(
+                f"Mask file not found: {mask_path}. "
+                f"You provided mask_id={mask_id}, so the mask file is required."
+            ) from err
+
+        mask = mask == mask_id
         # orientation fix, relates to the flip made in _read_img()
         mask = np.flip(mask, axis=1)
-        if mask_id is None:
-            mask_id = _infer_mask_id(mask)
+
     else:
         mask = None
 
@@ -359,7 +367,6 @@ def open_mfdataset(
     file_paths: list,
     box_nums: Optional[list] = None,
     hole_nums: Optional[list] = None,
-    mask_paths: Optional[list] = None,
     mask_id: Optional[int] = None,
 ) -> xr.Dataset:
     """Open multiple coreboxes as xarray dataset.
@@ -379,9 +386,6 @@ def open_mfdataset(
     """
     crop_size = _get_trimmed_shape(file_paths=file_paths)
 
-    if mask_paths is None:
-        mask_paths = [None] * len(file_paths)
-
     if hole_nums is None:
         hole_nums = [None] * len(file_paths)
 
@@ -389,12 +393,8 @@ def open_mfdataset(
         box_nums = list(range(len(file_paths)))
 
     datasets = []
-    for file, box_num, hole_num, mask in zip(
-        file_paths, box_nums, hole_nums, mask_paths, strict=True
-    ):
-        ds = open_dataset(
-            file, box_num=box_num, hole_num=hole_num, mask_path=mask, mask_id=mask_id
-        )
+    for file, box_num, hole_num in zip(file_paths, box_nums, hole_nums, strict=True):
+        ds = open_dataset(file, box_num=box_num, hole_num=hole_num, mask_id=mask_id)
         trimmed_ds = ds.isel(
             line=slice(0, crop_size.lines), sample=slice(0, crop_size.samples)
         )
