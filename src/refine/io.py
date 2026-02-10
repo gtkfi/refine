@@ -277,7 +277,7 @@ def select_files(
         file_extension (str, optional): Filetype. Defaults to "hdr".
 
     Returns:
-        list: list that contains filtered filepaths.
+        list: list that contains filtered filepaths in sorted order.
     """
     root = Path(root)
 
@@ -300,7 +300,7 @@ def select_files(
         if keep:
             paths.append(Path(fp))
 
-    return paths
+    return sorted(paths)
 
 
 def open_dataset(
