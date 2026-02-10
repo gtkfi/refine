@@ -1,0 +1,494 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="304.01453mm"
+   height="150.76289mm"
+   viewBox="0 0 304.01453 150.76289"
+   version="1.1"
+   id="svg1"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <defs
+     id="defs1" />
+  <g
+     id="layer1"
+     transform="translate(23.820768,-72.280859)">
+    <g
+       transform="matrix(0.26458333,0,0,0.26458333,-35.189583,59.795833)"
+       id="g80">
+      <path
+         d="m 966.25728,333.00323 72.68182,-112.23914 -1.4598,-1.0878 -72.68172,112.23907 z m 74.19522,-109.56398 1.1368,-8.43925 -6.9756,4.08806 z"
+         fill="#156082"
+         id="path70"
+         style="stroke-width:0.92046" />
+      <path
+         d="m 962.80025,337.003 82.97075,7.008 -0.1395,1.994 -82.97631,-7.008 z m 81.95725,3.913 7.1225,4.614 -7.7083,3.361 z"
+         fill="#156082"
+         id="path71"
+         style="stroke-width:0.964278" />
+      <path
+         d="m 964.425,345.19808 85.1999,154.13093 -1.5924,0.94842 -85.20542,-154.13093 z m 86.9856,151.60435 0.4694,8.51957 -6.8574,-4.72493 z"
+         fill="#156082"
+         id="path72"
+         style="stroke-width:0.937153" />
+      <path
+         d="m 219.00583,246.00488 c 0,-25.40492 20.83658,-45.99905 46.5396,-45.99905 h 652.56611 c 25.70301,0 46.5396,20.59413 46.5396,45.99905 v 183.99024 c 0,25.40492 -20.83659,45.99905 -46.5396,45.99905 H 265.54543 c -25.70302,0 -46.5396,-20.59413 -46.5396,-45.99905 z"
+         stroke="#042433"
+         stroke-width="2.01165"
+         stroke-miterlimit="8"
+         fill="#d9f2d0"
+         fill-rule="evenodd"
+         id="path1" />
+      <path
+         d="m 419,303.5 c 0,-8.008 6.492,-14.5 14.5,-14.5 h 58 c 8.008,0 14.5,6.492 14.5,14.5 v 72 c 0,8.008 -6.492,14.5 -14.5,14.5 h -58 c -8.008,0 -14.5,-6.492 -14.5,-14.5 z"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f2f2f2"
+         fill-rule="evenodd"
+         id="path2" />
+      <path
+         d="M 248,305.834 C 248,296.537 255.537,289 264.834,289 h 93.332 c 9.297,0 16.834,7.537 16.834,16.834 v 67.332 C 375,382.463 367.463,390 358.166,390 H 264.834 C 255.537,390 248,382.463 248,373.166 Z"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f2f2f2"
+         fill-rule="evenodd"
+         id="path3" />
+      <path
+         d="m 558.04051,267.19401 c 0,-19.96655 17.53808,-36.1535 39.17123,-36.1535 H 906.6067 c 21.63314,0 39.17122,16.18695 39.17122,36.1535 v 144.61198 c 0,19.96655 -17.53808,36.1535 -39.17122,36.1535 H 597.21174 c -21.63315,0 -39.17123,-16.18695 -39.17123,-36.1535 z"
+         stroke="#042433"
+         stroke-width="2.08102"
+         stroke-miterlimit="8"
+         fill="#96dcf8"
+         fill-rule="evenodd"
+         id="path4" />
+      <path
+         d="M 576,305.834 C 576,296.537 583.537,289 592.834,289 h 94.332 c 9.297,0 16.834,7.537 16.834,16.834 v 67.332 C 704,382.463 696.463,390 687.166,390 H 592.834 C 583.537,390 576,382.463 576,373.166 Z"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f2f2f2"
+         fill-rule="evenodd"
+         id="path5" />
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="700"
+         font-size="24px"
+         transform="translate(41.7984,65)"
+         id="text5">Input</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(41.7984,94)"
+         id="text6">one or more ENVI Files</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(41.7984,123)"
+         id="text7">(.hdr + associated .</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(276.698,123)"
+         id="text9">img)</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(41.7984,152)"
+         id="text10">and optionally mask files (.png)</text>
+      <g
+         id="g14">
+        <g
+           id="g13">
+          <g
+             id="g12">
+            <path
+               d="M 10.7812,38.4375 V 6.5625 h 13.125 v 9.8437 H 34.2188 V 38.4375 Z M 26.7188,7.73438 32.5781,13.5938 h -5.8593 z m 0,-3.98438 H 7.96875 v 37.5 H 37.0312 V 14.0625 Z"
+               transform="matrix(1,0,0,1.02222,35,231)"
+               id="path12" />
+          </g>
+        </g>
+      </g>
+      <g
+         id="g17">
+        <g
+           id="g16">
+          <g
+             id="g15">
+            <path
+               d="M 10.7812,38.4375 V 6.5625 h 13.125 v 9.8437 H 34.2188 V 38.4375 Z M 26.7188,7.73438 32.5781,13.5938 h -5.8593 z m 0,-3.98438 H 7.96875 v 37.5 H 37.0312 V 14.0625 Z"
+               transform="matrix(1,0,0,1.02222,35,285)"
+               id="path14" />
+          </g>
+        </g>
+      </g>
+      <g
+         id="g20">
+        <g
+           id="g19">
+          <g
+             id="g18">
+            <path
+               d="m 45.7812,376.438 v -31.876 h 13.125 v 9.844 h 10.3126 v 22.032 z m 15.9376,-30.704 5.8593,5.86 h -5.8593 z m 0,-3.984 h -18.75 v 37.5 h 29.0624 v -27.188 z"
+               id="path17" />
+          </g>
+        </g>
+      </g>
+      <g
+         id="g23">
+        <g
+           id="g22">
+          <g
+             id="g21">
+            <path
+               d="m 45.7812,505.438 v -31.876 h 13.125 v 9.844 h 10.3126 v 22.032 z m 15.9376,-30.704 5.8593,5.86 h -5.8593 z m 0,-3.984 h -18.75 v 37.5 h 29.0624 v -27.188 z"
+               id="path20" />
+          </g>
+        </g>
+      </g>
+      <path
+         d="m 52,398.5 c 0,-1.933 1.567,-3.5 3.5,-3.5 1.933,0 3.5,1.567 3.5,3.5 0,1.933 -1.567,3.5 -3.5,3.5 -1.933,0 -3.5,-1.567 -3.5,-3.5 z"
+         stroke="#000000"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill-rule="evenodd"
+         id="path23" />
+      <path
+         d="m 52,425.5 c 0,-1.933 1.567,-3.5 3.5,-3.5 1.933,0 3.5,1.567 3.5,3.5 0,1.933 -1.567,3.5 -3.5,3.5 -1.933,0 -3.5,-1.567 -3.5,-3.5 z"
+         stroke="#000000"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill-rule="evenodd"
+         id="path24" />
+      <path
+         d="m 53,451.5 c 0,-1.933 1.567,-3.5 3.5,-3.5 1.933,0 3.5,1.567 3.5,3.5 0,1.933 -1.567,3.5 -3.5,3.5 -1.933,0 -3.5,-1.567 -3.5,-3.5 z"
+         stroke="#000000"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill-rule="evenodd"
+         id="path25" />
+      <path
+         d="m 80.3249,253.054 161.6811,55.536 -0.65,1.891 -161.6809,-55.535 z m 161.3941,52.265 6.267,6.382 -8.865,1.185 z"
+         fill="#156082"
+         id="path26" />
+      <path
+         d="m 80.1132,307.006 161.3628,18.387 -0.227,1.988 -161.3622,-18.387 z m 160.3768,15.256 7.496,4.88 -8.401,3.068 z"
+         fill="#156082"
+         id="path27" />
+      <path
+         d="M 0.0101216,-0.999949 161.33,0.632941 161.31,2.63284 -0.0101216,0.999949 Z M 160.027,-2.3804 l 7.959,4.08077 -8.04,3.91882 z"
+         fill="#156082"
+         transform="matrix(1,0,0,-1,80,360.7)"
+         id="path28" />
+      <path
+         d="M 0.568694,-0.822549 163.071,111.528 161.934,113.173 -0.568694,0.822549 Z M 163.681,108.303 l 4.305,7.839 -8.855,-1.259 z"
+         fill="#156082"
+         transform="matrix(1,0,0,-1,80,489.142)"
+         id="path29" />
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(265.067,332)"
+         id="text29">Numpy</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(265.067,361)"
+         id="text30">memmap</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(433.287,347)"
+         id="text31">Dask</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(596.369,331)"
+         id="text32">Xarray</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(596.369,360)"
+         id="text33">Dataset</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(249.394,236)"
+         id="text34">REFINE Python library</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(720.308,271)"
+         id="text35">Custom</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(720.308,300)"
+         id="text36">functionality for</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(720.308,329)"
+         id="text37">hyperspectral drill</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(720.308,358)"
+         id="text38">core image data</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(720.308,386)"
+         id="text39">implemented as</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(720.308,415)"
+         id="text40">Xarray accessors</text>
+      <path
+         d="m 375,311 h 36.925 v 2 H 375 Z m 35.592,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path40" />
+      <path
+         d="m 375,329 h 36.925 v 2 H 375 Z m 35.592,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path41" />
+      <path
+         d="m 375,347 h 36.925 v 2 H 375 Z m 35.592,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path42" />
+      <path
+         d="m 375,365 h 36.925 v 2 H 375 Z m 35.592,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path43" />
+      <path
+         d="m 506,313 h 63.2 v 2 H 506 Z m 61.866,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path44" />
+      <path
+         d="m 506,329 h 63.2 v 2 H 506 Z m 61.866,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path45" />
+      <path
+         d="m 506,344 h 63.2 v 2 H 506 Z m 61.866,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path46" />
+      <path
+         d="m 506,360 h 63.2 v 2 H 506 Z m 61.866,-3 8,4 -8,4 z"
+         fill="#156082"
+         id="path47" />
+      <g
+         id="g54">
+        <g
+           id="g53">
+          <g
+             id="g52">
+            <path
+               d="m 1071,314 h -6 v 68 h 68 v -6 h -62 z"
+               id="path48" />
+            <path
+               d="m 1077,335 h 11 v 35 h -11 z"
+               id="path49" />
+            <path
+               d="m 1092,314 h 11 v 56 h -11 z"
+               id="path50" />
+            <path
+               d="m 1107,335 h 11 v 35 h -11 z"
+               id="path51" />
+            <path
+               d="m 1122,352 h 11 v 18 h -11 z"
+               id="path52" />
+          </g>
+        </g>
+      </g>
+      <rect
+         x="1062"
+         y="440"
+         width="129"
+         height="176"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#156082"
+         id="rect54" />
+      <rect
+         x="1069"
+         y="447"
+         width="15"
+         height="163"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect55" />
+      <rect
+         x="1093"
+         y="447"
+         width="16"
+         height="162"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect56" />
+      <rect
+         x="1118"
+         y="447"
+         width="16"
+         height="162"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect57" />
+      <rect
+         x="1143"
+         y="447"
+         width="16"
+         height="162"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect58" />
+      <rect
+         x="1168"
+         y="447"
+         width="16"
+         height="162"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#163e64"
+         id="rect59" />
+      <rect
+         x="1072"
+         y="457"
+         width="9"
+         height="152"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f2aa84"
+         id="rect60" />
+      <rect
+         x="1096"
+         y="510"
+         width="9"
+         height="99"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#c04f15"
+         id="rect61" />
+      <rect
+         x="1171"
+         y="467"
+         width="9"
+         height="142"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#fbe3d6"
+         id="rect62" />
+      <rect
+         x="1121"
+         y="457"
+         width="10"
+         height="152"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f6c6ad"
+         id="rect63" />
+      <rect
+         x="1146"
+         y="479"
+         width="10"
+         height="130"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="#f2aa84"
+         id="rect64" />
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="700"
+         font-size="24px"
+         transform="translate(856.202,65)"
+         id="text64">Output</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(856.202,94)"
+         id="text65">Downhole plots</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(856.202,123)"
+         id="text66">Statistics</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="24px"
+         transform="translate(856.202,152)"
+         id="text67">Mineral maps</text>
+      <path
+         d="m 1078,85 86.09,0.0676"
+         stroke="#156082"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="none"
+         fill-rule="evenodd"
+         id="path67" />
+      <path
+         d="M 1078,85 V 267.21"
+         stroke="#156082"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="none"
+         fill-rule="evenodd"
+         id="path68" />
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="19px"
+         transform="rotate(-90,638.985,-423.985)"
+         id="text68">Depth</text>
+      <text
+         font-family="Aptos, Aptos_MSFontService, sans-serif"
+         font-weight="400"
+         font-size="19px"
+         transform="translate(1074.26,74)"
+         id="text69">Absorption</text>
+      <path
+         d="m 1104.85,86 c -2.93,11.4838 -5.85,22.968 -5.85,33.503 0,10.536 5.41,20.018 5.85,29.711 0.43,9.693 -2.93,22.125 -3.25,28.447 -0.33,6.321 -2.38,7.059 1.3,9.482 3.68,2.423 18.84,2.844 20.78,5.057 1.95,2.212 -5.63,5.268 -9.09,8.218 -3.46,2.95 -9.85,-0.948 -11.69,9.482 -1.84,10.43 -0.6,31.765 0.65,53.1"
+         stroke="#042433"
+         stroke-width="2"
+         stroke-miterlimit="8"
+         fill="none"
+         fill-rule="evenodd"
+         id="path69" />
+    </g>
+  </g>
+</svg>
