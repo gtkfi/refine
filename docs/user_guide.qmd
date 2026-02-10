@@ -1,0 +1,125 @@
+---
+title: "REFINE user guide"
+subtitle: "Python library for hyperspectral drill core data analysis"
+title-block-banner: "#f3841c"
+date: last-modified
+version: "2026.2.4"
+toc: true
+toc-depth: 3
+theme: default
+format:
+  html:
+    embed-resources: true
+execute:
+  echo: true
+---
+
+```{=html}
+<style>
+.quarto-title-block {
+  position: relative;
+}
+.banner-logo {
+  position: absolute;
+  top: 2rem;
+  right: 2rem;
+  z-index: 10;
+}
+.banner-logo img {
+  height: 100px;
+}
+</style>
+<div class="banner-logo"> <img src="refine_logo.svg"> </div> 
+```
+
+
+
+
+# Getting Started
+
+## What is REFINE?
+
+Specific requirements of drill core image data have guided the design of the REFINE tool.
+As single drill hole is often stored into multiple coreboxes, more than one hyperspectral image is needed to record the hyperspectral data from single drill hole.
+Furthermore, to study data in a deposit scale, hyperspectral data needs to be collected from multiple drill holes.
+This leads to need to manage and analyze multiple hyperspectral images if one wants to stydy minerological variations within a deposit scale or produce down hole plots commonly used with drill hole data.
+
+To meet these requirements set by drill core image data, two core technologies Xarray and Dask are utilized within the REFINE tool.
+Xarray enables the use of labeled multidimensional arrays, while dask integration with Xarray, gives the ability to perform larger-than-memory computations. 
+Because REFINE tool is implemented on top of Xarray, users can utilize built-in Xarray functionality like data analysis tools and plotting capabilities. 
+REFINE tool is implemented as Python library and it has following key functionalities:
+
+* Create single big Xarray dataset from multiple ENVI files (can be larger-than-memory)
+* Supports labeled dimensions associated with the hyperspectral data
+*	Lazy evaluation and parallel processing via Dask
+* Implementations of some of the commonly used algorithms for spectral data
+  *	Continuum removal
+  * Finding exact absorption position and depth with simple quadratic method
+* Downhole plotting capability 
+
+
+<br>
+
+![Schematic illustration of the REFINE tool](refine_diagram.svg)
+
+## Installation
+
+Installation possible via pip in the future.
+Currently REFINE tool can be installed with [hatch](https://hatch.pypa.io).
+When run in the root of repository, `hatch shell` installs the REFINE tool and `hatch shell dev` installs the tool with `ipykernel` and `notebook`.
+
+# Usage
+
+## Reading hyperspectral data
+
+Reading hyperspectral datasets happends with the funcitionality provided by the REFINES `io` module. In the case of single file dataset i.e., dataset that consist from single corebox, reading the data set is straightforward and it can be conducted with the `open_dataset` function.
+If user gives `mask_id` argument, function searces the `.png` mask file from the same folder with the `.hdr` file.
+`mask_id` is an integer that should match the mask value in the `.png` file (the selected pixels).
+
+```{python}
+from refine import io
+from pathlib import Path
+
+filepath = '../../../hypedata/SOKLI-267/VN-SWIR/Extracted Image/SOKLI-267_5_extracted_image.hdr'
+
+# Opens data from single hrd file and assings it into variable corebox5
+corebox5 = io.open_dataset(filepath, mask_id=255)
+```
+
+In the case of multifile dataset, e.g., dataset consisting from coreboxes belongin to one or more drill holes the `.hdr` files can be searched with the helper function `select_files`.
+The funtion takes the path to the root folder that contains hyperspectral data and it then searches all `.hdr` files belongin to the root folder or it's subfolders.
+User can give lists of `incl_terms` or `excl_terms` to include or exclude filepaths based on the occurence of given terms. For example, in code below filepaths containing terms "swir" and "sokli-267" are selected.
+
+```{python}
+
+root = Path("../../../hypedata/")
+vnswir_paths = io.select_files(root, incl_terms=["swir", "sokli-267"])
+
+for path in vnswir_paths:
+    print(path)
+```
+
+
+With multifile datasets it is possible to give two optional arguments `box_nums` and `hole_nums` to `open_mfdataset`. These are lists of integer id's where list lengths match to the length of `file_paths list`. Within the dataset each corebox will be then be identified with these integers.
+If `box_nums` is not given, they will be generated automatically for the inputted filepaths. In this case the ordering of the input file paths in the list is important as downhole plots depend on the correct ordering. If `hole_nums` is not given then it is not possible to differientate coreboxes that are from the different drill holes. 
+
+```{python}
+# Open multifile dataset and assing it into vnswir_ds
+vnswir_ds = io.open_mfdataset(vnswir_paths, mask_id=255)
+```
+
+
+
+::: {.callout-important}
+It is important to have correct box numbers for downhole plotting cabability.
+The first box (shallowest) should have integer id of 0 and id numbers for subsequent coreboxes should increase with step of one for each corebox.
+When dealing with large multifile datasets with hundreds of `.hdr` files it is advisable to parse box_nums and hole_nums from the individual filepaths and feed them as arguments to `open_mfdataset` function.
+:::
+
+## Data structure
+
+```{python}
+vnswir_ds
+```
+
+# Command line interface
