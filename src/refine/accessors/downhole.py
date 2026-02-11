@@ -1,5 +1,6 @@
 from typing import Optional
 
+import dask.array as da
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -100,7 +101,10 @@ class Downhole:
         return ds
 
     def compute_downhole_feature(
-        self, feature: str, depths: Optional[tuple] = None, window: Optional[int] = None
+        self,
+        feature: str,
+        depths: Optional[tuple] = None,
+        window: Optional[int] = None,
     ) -> pd.Series:
         """_summary_
 
@@ -113,6 +117,7 @@ class Downhole:
             pd.Series: Pandas series that contains the computed downhole feature.
         """
         ds = self._obj
+        ds = ds.reset_coords(drop=True)
         df = ds.to_dataframe().reset_index()
         df = df.query("core != 0")
         df = df.groupby(["box", "core", "line"])[feature].mean()
@@ -128,3 +133,50 @@ class Downhole:
                 window = int(np.round(window / spacing))
             df = df.rolling(window=window, center=True, min_periods=1).mean()
         return df
+
+    def flip_dim(self, dim: str) -> xr.Dataset:
+        """Flips the chosen dimension for all of the data variables.
+
+        Args:
+            dim (str): Name of the dimension to be flipped.
+
+        Returns:
+            xr.Dataset: Dataset with flipped dimension.
+        """
+        ds = self._obj
+        flipped_ds = ds.map(
+            lambda var: var.copy(data=da.flip(var.data, axis=var.get_axis_num(dim)))
+        )
+
+        return flipped_ds
+
+    def orient_box(self, start_depth_loc: str) -> xr.Dataset:
+        """Orients corebox based on start depth location of the box.
+
+        Orients core box so that start depth location (corner of the corebox) sits
+        in the origin of cartesian coordinate system. start_depth_loc (e.g. top-right)
+        is determined when corebox is displayed with the standard computer graphics convention
+        where image origin is on the upper-left corner.
+
+        Args:
+            start_depth_loc (str): Corner of the corebox that contains shallowest depth (e.g. top-right, top-left).
+
+        Returns:
+            xr.Dataset: Dataset where all data variables have their start_depth_loc in the bottom-left corner.
+        """
+
+        ds = self._obj
+
+        box_orientation = (
+            "vertical" if ds.line.max() > ds.sample.max() else "horizontal"
+        )
+        start_depth_loc = box_orientation + "-" + start_depth_loc
+
+        match start_depth_loc:
+            case "vertical-top-right":
+                print("flipping")
+                ds = ds.downhole.flip_dim("sample")
+
+            # Needs more logic for different box orientations
+
+        return ds
