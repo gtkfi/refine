@@ -167,8 +167,6 @@ def _read_img(
 
     # Rearrange dimensions to (lines, samples, bands)
     img_dask = img_dask.transpose(0, 2, 1)
-    # Flip along sample axis (mirror)
-    img_dask = img_dask[:, ::-1, :]
 
     return img_dask
 
@@ -344,8 +342,6 @@ def open_dataset(
             ) from err
 
         mask = mask == mask_id
-        # orientation fix, relates to the flip made in _read_img()
-        mask = np.flip(mask, axis=1)
 
     else:
         mask = None
