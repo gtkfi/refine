@@ -174,7 +174,6 @@ class Downhole:
 
         match start_depth_loc:
             case "vertical-top-right":
-                print("flipping")
                 ds = ds.downhole.flip_dim("sample")
 
             # Needs more logic for different box orientations
