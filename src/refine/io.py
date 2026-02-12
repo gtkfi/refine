@@ -3,6 +3,7 @@ from typing import NamedTuple, Optional, Tuple, Union
 
 import dask.array as da
 import numpy as np
+import pandas as pd
 import xarray as xr
 from dask.delayed import delayed
 from PIL import Image
@@ -301,6 +302,77 @@ def select_files(
     return sorted(paths)
 
 
+def generate_input_csv(
+    root: Union[str, Path],
+    output_path: Optional[Union[str, Path]] = None,
+    incl_terms: Optional[Union[str, list]] = None,
+    excl_terms: Optional[Union[str, list]] = None,
+) -> None:
+    """Generates csv file that acts as template to input files that user can fill.
+
+    Args:
+        Args:
+        root (Union[str, Path]): Path to the root folder that contains all of the data.
+        output_path (Optional[Union[str, Path]]): Path to the output csv. csv will be saved as input_files.csv to the root if not given.
+        incl_terms (Optional[Union[str, list]], optional): Term(s) that should be within filepath.
+        excl_terms (Optional[Union[str, list]], optional): Term(s) tha should not be within filepath.
+        file_extension (str, optional): Filetype. Defaults to "hdr".
+    """
+
+    hdr_paths = select_files(root, incl_terms=incl_terms, excl_terms=excl_terms)
+    hdr_paths = [str(hdr_path) for hdr_path in hdr_paths]
+    input_df = pd.DataFrame({"hdr_path": hdr_paths})
+
+    input_df["hole_num"] = ""
+    input_df["box_num"] = ""
+
+    if output_path is None:
+        output_path = str(root) + "/input_files.csv"
+
+    input_df.to_csv(output_path, index=False)
+
+
+def read_input_csv(csv_path: Union[str, Path]) -> Tuple:
+    """Reads input csv as pandas dataframe and returns input data needed for file reading.
+
+    If hole_nums are given, function conducts also checks to see that box_nums are correct.
+
+    Args:
+        csv_path (Union[str, Path]): Path to the input csv file.
+
+    Raises:
+        ValueError: If hole has duplicate corebox id's.
+        ValueError: If box_nums do not increase within single hole.
+
+    Returns:
+        Tuple: Tuple that contains hdr_paths, hole_nums, box_nums.
+    """
+    input_df = pd.read_csv(csv_path)
+
+    if len(input_df["box_num"]) == len(input_df["hdr_path"]):
+        raise ValueError("Length of box_num doesn't match to length of hdr_path")
+
+    if len(input_df["hole_num"]) == len(input_df["hdr_path"]):
+        core_box_dupes = input_df[
+            input_df.duplicated(subset=["hole_num", "box_num"], keep=False)
+        ]
+        if len(core_box_dupes) > 0:
+            raise ValueError("duplicate corebox id's in: ", core_box_dupes)
+
+        violations = input_df.groupby("hole_num")["box_num"].diff().le(0)
+        if violations.any():
+            bad_rows = input_df[violations]
+            raise ValueError(
+                f"box_num is NOT strictly increasing within hole:\n{bad_rows}"
+            )
+
+    hdr_paths, hole_nums, box_nums = [
+        input_df[col].tolist() for col in ["hdr_path", "hole_num", "box_num"]
+    ]
+
+    return hdr_paths, hole_nums, box_nums
+
+
 def open_dataset(
     hdr_path: Union[str, Path],
     box_num: int = 0,
@@ -360,10 +432,11 @@ def open_dataset(
 
 
 def open_mfdataset(
-    file_paths: list,
+    file_paths: Optional[list] = None,
     box_nums: Optional[list] = None,
     hole_nums: Optional[list] = None,
     mask_id: Optional[int] = None,
+    input_csv: Optional[Union[str, Path]] = None,
 ) -> xr.Dataset:
     """Open multiple coreboxes as xarray dataset.
 
@@ -387,6 +460,13 @@ def open_mfdataset(
 
     if box_nums is None:
         box_nums = list(range(len(file_paths)))
+
+    # Override and get inputs from the csv
+    if input_csv is not None:
+        file_paths, hole_nums, box_nums = read_input_csv(input_csv)
+
+    if file_paths is None:
+        raise ValueError("Filepaths not given")
 
     datasets = []
     for file, box_num, hole_num in zip(file_paths, box_nums, hole_nums, strict=True):
