@@ -377,6 +377,7 @@ def open_dataset(
     hdr_path: Union[str, Path],
     box_num: int = 0,
     hole_num: Optional[int] = None,
+    mask_path: Optional[Union[str, Path]] = None,
     mask_id: Optional[int] = None,
 ) -> xr.Dataset:
     """Opens single corebox as xarray dataset.
@@ -387,6 +388,8 @@ def open_dataset(
         hole_num (Optional[int], optional): Integer id for the drill hole. Defaults to None.
         mask_path (Optional[Union[str, Path]], optional): Path to the mask file. Defaults to None.
         mask_id (Optional[int], optional): Integer value used for masking. Defaults to None.
+            If mask_path is None and mask_id is provided, will search for a .png file with matching name 
+            in the same directory as the hdr_path.
 
     Returns:
         xr.Dataset: Dataset that contains data from the single corebox
@@ -402,8 +405,13 @@ def open_dataset(
 
     wavelengths = [float(w) for w in header["wavelength"]]
 
-    if mask_id is not None:
+    mask_path = mask_path or None
+    mask_id = mask_id or (255 if mask_path is not None else None)
+
+    if (mask_id is not None) and (mask_path is None):
         mask_path = hdr_path.with_suffix(".png")
+
+    if mask_id is not None:
         try:
             mask = np.array(Image.open(str(mask_path)))
 
@@ -436,6 +444,7 @@ def open_mfdataset(
     box_nums: Optional[list] = None,
     hole_nums: Optional[list] = None,
     mask_id: Optional[int] = None,
+    mask_paths: Optional[list] = None,
     input_csv: Optional[Union[str, Path]] = None,
 ) -> xr.Dataset:
     """Open multiple coreboxes as xarray dataset.
@@ -447,12 +456,17 @@ def open_mfdataset(
         file_paths (list): list of filepaths to ENVI .hdr files
         box_nums (Optional[list], optional): List of corebox ids corresponding to filepaths Defaults to None.
         hole_nums (Optional[list], optional): List of holeids corresponding to filepaths. Defaults to None.
-        mask_paths (Optional[list], optional): List of maskpaths corresponding to filepaths. Defaults to None.
         mask_id (Optional[int], optional): Integer value that is selected for masking. Defaults to None.
+        mask_paths (Optional[list], optional): List of mask paths corresponding to filepaths. Defaults to None.
+        input_csv (Optional[Union[str, Path]], optional): Path to .csv file with columns [hdr_path, hole_num, box_num].
+            If provided, values will override file_paths, box_nums and hole_nums parameters.
 
     Returns:
         xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
     """
+    if file_paths is None:
+        raise ValueError("Filepaths not given")
+
     crop_size = _get_trimmed_shape(file_paths=file_paths)
 
     if hole_nums is None:
@@ -460,17 +474,18 @@ def open_mfdataset(
 
     if box_nums is None:
         box_nums = list(range(len(file_paths)))
+    
+    if mask_paths is None:
+        mask_paths = [None] * len(file_paths)
 
+    # TODO: mask_paths from csv
     # Override and get inputs from the csv
     if input_csv is not None:
         file_paths, hole_nums, box_nums = read_input_csv(input_csv)
 
-    if file_paths is None:
-        raise ValueError("Filepaths not given")
-
     datasets = []
-    for file, box_num, hole_num in zip(file_paths, box_nums, hole_nums, strict=True):
-        ds = open_dataset(file, box_num=box_num, hole_num=hole_num, mask_id=mask_id)
+    for file, box_num, hole_num, mask_path in zip(file_paths, box_nums, hole_nums, mask_paths, strict=True):
+        ds = open_dataset(file, box_num=box_num, hole_num=hole_num, mask_id=mask_id, mask_path=mask_path)
         trimmed_ds = ds.isel(
             line=slice(0, crop_size.lines), sample=slice(0, crop_size.samples)
         )

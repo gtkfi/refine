@@ -4,9 +4,10 @@ import pandas as pd
 import xarray as xr
 from matplotlib.colors import ListedColormap
 from matplotlib.pyplot import Figure
+from pathlib import Path
 
-all_features = pd.read_csv("../reference/spectral_features.csv", sep=";")
-
+reference_features_path = Path(__file__).parent / "../reference/spectral_features.csv"
+all_features = pd.read_csv(reference_features_path, sep=";")
 
 @xr.register_dataset_accessor("feature")
 class Feature:
