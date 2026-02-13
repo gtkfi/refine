@@ -1,13 +1,15 @@
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import xarray as xr
 from matplotlib.colors import ListedColormap
 from matplotlib.pyplot import Figure
-from pathlib import Path
 
 reference_features_path = Path(__file__).parent / "../reference/spectral_features.csv"
 all_features = pd.read_csv(reference_features_path, sep=";")
+
 
 @xr.register_dataset_accessor("feature")
 class Feature:
@@ -160,14 +162,17 @@ class Feature:
                 pos = depth_pos["absorption_position"]
 
                 da = xr.concat(
-                    [depth, pos], dim=xr.IndexVariable("metric", ["depth", "position"])
+                    [depth, pos],
+                    dim=xr.IndexVariable("absorption_metric", ["depth", "position"]),
                 )
                 layers.append(da)
                 features_list.append(f)
                 feature_descriptions.append(description)
 
-        metrics_da = xr.concat(layers, dim=xr.IndexVariable("feature", features_list))
-        metrics_da = metrics_da.assign_coords(
+        absorption_da = xr.concat(
+            layers, dim=xr.IndexVariable("feature", features_list)
+        )
+        absorption_da = absorption_da.assign_coords(
             feature_description=("feature", feature_descriptions)
         )
 
@@ -175,7 +180,7 @@ class Feature:
         labels = sorted({lab for item in split for lab in item})
         coords = {lab: ("feature", [lab in item for item in split]) for lab in labels}
 
-        ds = metrics_da.to_dataset(name="metrics")
+        ds = absorption_da.to_dataset(name="absorption")
         ds = ds.assign_coords(**coords)
 
         if "mask" in self._obj:

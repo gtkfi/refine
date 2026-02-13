@@ -34,9 +34,9 @@ class VizBox:
 
         text = text + "box: " + str(da.box.values) + " | "
         text = text + "feature: " + str(da.feature.values) + " | "
-        text = text + "metric: " + str(da.metric.values)
+        text = text + "absorption " + str(da.absorption_metric.values)
 
-        if str(da.metric.values) == "position":
+        if str(da.absorption_metric.values) == "position":
             cbar_label = "Absorption position (nm)"
         else:
             cbar_label = "Absorption depth"
