@@ -37,6 +37,37 @@ class ImageShape(NamedTuple):
     samples: int
 
 
+def _parse_bracets(row: str) -> list[str]:
+    """Parses rows that contain bracets or are between bracets in ENVI .hdr files.
+
+    Parses rows that describe the same attribute, i.e., rows contain bracets or
+    are between the bracets.
+
+    Args:
+        row (str): Row of the hdr file.
+
+    Returns:
+        list[str]: Row is parsed into list of elements.
+    """
+    if row == "{":
+        value = []
+    elif "{" in row and "}" in row:
+        row = row.lstrip("{").rstrip("}")
+        value = row.split(",")
+    elif "}" in row:
+        if row == "}":
+            value = []
+        else:
+            value = row.rstrip("}").split(",")
+    else:
+        value = row.rstrip(",").split(",")
+
+    if isinstance(value, list):
+        value = [elem.strip() for elem in value]
+
+    return value
+
+
 def _read_hdr(filepath: Union[str, Path]) -> dict:
     """Reads and parses ENVI hearder (.hdr) file.
 
@@ -62,19 +93,19 @@ def _read_hdr(filepath: Union[str, Path]) -> dict:
         content = file.read().split("\n")
     header = {}
     for row in content[1:]:
-        if "=" in row:
-            parts = row.split("=")
-            key = parts[0].strip()
-            value = parts[1].strip()
-            if value == "{":
-                header[key] = []
+        row = row.strip()
+        if row != "":
+            if "=" in row:
+                parts = row.split("=")
+                key = parts[0].strip()
+                value = parts[1].strip()
+                if "{" in value:
+                    header[key] = _parse_bracets(value)
+                else:
+                    header[key] = value
             else:
-                header[key] = value
-        else:
-            value = row
-            if value != "}":
-                if len(value) > 0:
-                    header[key].append(value.rstrip(","))
+                value = _parse_bracets(row)
+                header[key] = header[key] + value
 
     return header
 
@@ -388,7 +419,7 @@ def open_dataset(
         hole_num (Optional[int], optional): Integer id for the drill hole. Defaults to None.
         mask_path (Optional[Union[str, Path]], optional): Path to the mask file. Defaults to None.
         mask_id (Optional[int], optional): Integer value used for masking. Defaults to None.
-            If mask_path is None and mask_id is provided, will search for a .png file with matching name 
+            If mask_path is None and mask_id is provided, will search for a .png file with matching name
             in the same directory as the hdr_path.
 
     Returns:
@@ -400,7 +431,11 @@ def open_dataset(
     img_shape = _parse_shape(header)
     npy_dtype = _parse_dtype(header=header)
 
-    img_path = hdr_path.with_suffix(".img")
+    for extension in (".img", ".dat"):
+        candidate = hdr_path.with_suffix(extension)
+        if candidate.exists():
+            img_path = candidate
+            break
     img_dask = _read_img(img_path, img_shape, npy_dtype)
 
     wavelengths = [float(w) for w in header["wavelength"]]
@@ -474,7 +509,7 @@ def open_mfdataset(
 
     if box_nums is None:
         box_nums = list(range(len(file_paths)))
-    
+
     if mask_paths is None:
         mask_paths = [None] * len(file_paths)
 
@@ -484,8 +519,16 @@ def open_mfdataset(
         file_paths, hole_nums, box_nums = read_input_csv(input_csv)
 
     datasets = []
-    for file, box_num, hole_num, mask_path in zip(file_paths, box_nums, hole_nums, mask_paths, strict=True):
-        ds = open_dataset(file, box_num=box_num, hole_num=hole_num, mask_id=mask_id, mask_path=mask_path)
+    for file, box_num, hole_num, mask_path in zip(
+        file_paths, box_nums, hole_nums, mask_paths, strict=True
+    ):
+        ds = open_dataset(
+            file,
+            box_num=box_num,
+            hole_num=hole_num,
+            mask_id=mask_id,
+            mask_path=mask_path,
+        )
         trimmed_ds = ds.isel(
             line=slice(0, crop_size.lines), sample=slice(0, crop_size.samples)
         )
