@@ -29,7 +29,7 @@ def save_zarr(ds: xr.Dataset, output_path: Union[str, Path]) -> None:
 
     Args:
         ds (xr.Dataset): Xarray dataset to be saved.
-        filepath (Union[str, Path]): Filepath for the saved file.
+        output_path (str | Path): Filepath for the saved file.
 
     Raises:
         ValueError: Filepath should contain .zarr suffix.
@@ -47,7 +47,7 @@ def open_zarr(filepath: Union[str, Path]) -> xr.Dataset:
     """Open xarray dataset from zarr file format.
 
     Args:
-        filepath (Union[str, Path]): Path to the zarr file containing the dataset.
+        filepath (str | Path): Path to the zarr file containing the dataset.
 
     Returns:
         xr.Dataset: Xarray dataset.
@@ -63,7 +63,7 @@ def show_available_features(ds: xr.Dataset, output_path: Union[str, Path]) -> No
 
     Args:
         ds (xr.Dataset): Xarray dataset containing hyperspectral data.
-        filepath (Union[str, Path]): Output filepath.
+        output_path (str | Path): Output filepath.
     """
     output_path = Path(output_path)
 
@@ -76,7 +76,7 @@ def show_available_features(ds: xr.Dataset, output_path: Union[str, Path]) -> No
 def compute_features(
     ds: xr.Dataset,
     output_path: Union[str, Path],
-    selection: Optional[Union[int, str]] = None,
+    selection: Optional[list[Union[int, str]]] = None,
     workers: Optional[int] = None,
     persist: bool = False,
 ) -> None:
@@ -84,7 +84,12 @@ def compute_features(
 
     Args:
         ds (xr.Dataset): Xarray dataset containing hyperspectral data.
-        filepath (Union[str, Path]): Output filepath for the zarr dataset.
+        output_path (str | Path): Output filepath for the zarr dataset.
+        selection (list(int | str), optional): List of features to be computed. 
+            List can contain refer features by names (str) or band centers (int).
+        workers (int, optional): Number of workers to use when computing.
+        persist (bool): If True, load the computed features into memory before saving. 
+            Default is False.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
