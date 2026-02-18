@@ -3,3 +3,5 @@ dist/
 .hatch/
 __pycache__/
 test_output/
+.vscode/
+.github/

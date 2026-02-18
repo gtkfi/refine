@@ -474,8 +474,8 @@ def open_dataset(
 
 
 def open_mfdataset(
-    file_paths: Optional[List] = None,
-    box_nums: Optional[List] = None,
+    file_paths: Optional[list] = None,
+    box_nums: Optional[list] = None,
     hole_nums: Optional[list] = None,
     mask_id: Optional[int] = None,
     mask_paths: Optional[list] = None,
