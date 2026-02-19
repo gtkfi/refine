@@ -357,7 +357,7 @@ def generate_input_csv(
     input_df["box_num"] = ""
 
     if output_path is None:
-        output_path = str(root) + "/input_files.csv"
+        output_path = Path(root) / "input_files.csv"
 
     input_df.to_csv(output_path, index=False)
 
@@ -393,7 +393,11 @@ def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
 
     if len(input_df["hole_num"]) != len(input_df["hdr_path"]):
         raise ValueError("Length of hole_num doesn't match length of hdr_path")
-    else:
+    
+    # Assume the user does not want to number the boxes
+    no_numbering = (input_df["box_num"].isna().all()) or (input_df["hole_num"].isna().all())
+    
+    if not no_numbering:
         core_box_dupes = input_df[
             input_df.duplicated(subset=["hole_num", "box_num"], keep=False)
         ]
@@ -407,21 +411,24 @@ def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
                 f"box_num is NOT strictly increasing within hole:\n{bad_rows}"
             )
     
+    hdr_paths = input_df["hdr_path"].to_list()
+
     if "mask_path" in input_df.columns:
         if len(input_df["mask_path"]) != len(input_df["hdr_path"]):
             raise ValueError("Length of mask_path doesn't match length of hdr_path")
         
-        hdr_paths, hole_nums, box_nums, mask_paths = [
-            input_df[col].tolist() for col in ["hdr_path", "hole_num", "box_num", "mask_path"]
-        ]
-
-        return hdr_paths, hole_nums, box_nums, mask_paths
+        mask_paths = input_df["mask_path"].to_list()
     else:
-        hdr_paths, hole_nums, box_nums = [
-            input_df[col].tolist() for col in ["hdr_path", "hole_num", "box_num"]
-        ]
+        mask_paths = None
+    
+    if no_numbering:
+        hole_nums = None
+        box_nums = None
+    else:
+        hole_nums = input_df["hole_num"].tolist()
+        box_nums = input_df["box_num"].tolist()
 
-        return hdr_paths, hole_nums, box_nums, None
+    return hdr_paths, hole_nums, box_nums, mask_paths
 
 
 def open_dataset(
