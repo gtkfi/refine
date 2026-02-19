@@ -177,7 +177,7 @@ def _read_img(
     """Reads the hyperspectral image file
 
     Args:
-        img_path (Union[str, Path]): Path to the hyperspectral image.
+        img_path (str | Path): Path to the hyperspectral image.
         img_shape (NamedTuple): Shape of the hyperspectral image.
         npy_dtype (np.dtype): Data type of the hyperspectral image.
 
@@ -219,8 +219,8 @@ def _assemble_dataset(
         img_shape (ImageShape): Shape of the hyperspectral image.
         wavelengths (list): List of wavelength values that correspond to bands.
         box_num (int): Integer id for corebox.
-        hole_num (int): Integer id for drillhole.
         fname (str): Filename without the suffix.
+        hole_num (int, optional): Integer id for drillhole.
         img_mask (np.ndarray, optional): Mask image as numpy array.
 
     Returns:
@@ -259,7 +259,7 @@ def _get_trimmed_shape(file_paths: list) -> ImageShape:
     This this smallest corebox size can then be used as common shape for multi corebox dataset.
 
     Args:
-        file_paths (Union[str, Path]): List of ENVI header files.
+        file_paths (list): List of ENVI header files.
 
     Returns:
         ImageShape (NamedTuple): Named tuple that contains the smallest corebox shape
@@ -301,9 +301,9 @@ def select_files(
     root folder, and terms that the path should contain (incl_terms) or not contain (excl_terms).
     hdr is used as default file extension.
     Args:
-        root (Union[str, Path]): Path to the root folder that contains all of the data.
-        incl_terms (Optional[Union[str, list]], optional): Term(s) that should be within filepath.
-        excl_terms (Optional[Union[str, list]], optional): Term(s) tha should not be within filepath.
+        root (str | Path): Path to the root folder that contains all of the data.
+        incl_terms (str | list, optional): Term(s) that should be within filepath.
+        excl_terms (str | list, optional): Term(s) that should not be within filepath.
         file_extension (str, optional): Filetype. Defaults to "hdr".
 
     Returns:
@@ -343,11 +343,10 @@ def generate_input_csv(
 
     Args:
         Args:
-        root (Union[str, Path]): Path to the root folder that contains all of the data.
-        output_path (Optional[Union[str, Path]]): Path to the output csv. csv will be saved as input_files.csv to the root if not given.
-        incl_terms (Optional[Union[str, list]], optional): Term(s) that should be within filepath.
-        excl_terms (Optional[Union[str, list]], optional): Term(s) tha should not be within filepath.
-        file_extension (str, optional): Filetype. Defaults to "hdr".
+        root (str | Path): Path to the root folder that contains all of the data.
+        output_path (str | Path, optional): Path to the output csv. csv will be saved as input_files.csv to the root if not given.
+        incl_terms (str | list, optional): Term(s) that should be within filepath.
+        excl_terms (str | list, optional): Term(s) tha should not be within filepath.
     """
 
     hdr_paths = select_files(root, incl_terms=incl_terms, excl_terms=excl_terms)
@@ -358,32 +357,47 @@ def generate_input_csv(
     input_df["box_num"] = ""
 
     if output_path is None:
-        output_path = str(root) + "/input_files.csv"
+        output_path = Path(root) / "input_files.csv"
 
     input_df.to_csv(output_path, index=False)
 
 
-def read_input_csv(csv_path: Union[str, Path]) -> Tuple:
+def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
     """Reads input csv as pandas dataframe and returns input data needed for file reading.
 
     If hole_nums are given, function conducts also checks to see that box_nums are correct.
 
     Args:
-        csv_path (Union[str, Path]): Path to the input csv file.
+        csv_path (str | Path): Path to the input csv file.
+        sep (str, optional): Separator used in .csv. Default is ','.
 
     Raises:
+        ValueError: If required columns are missing.
         ValueError: If hole has duplicate corebox id's.
         ValueError: If box_nums do not increase within single hole.
 
     Returns:
-        Tuple: Tuple that contains hdr_paths, hole_nums, box_nums.
+        Tuple: Tuple that contains hdr_paths, hole_nums, box_nums, mask_paths (None if
+            no mask paths defined).
     """
-    input_df = pd.read_csv(csv_path)
+    input_df = pd.read_csv(csv_path, sep=sep)
 
-    if len(input_df["box_num"]) == len(input_df["hdr_path"]):
-        raise ValueError("Length of box_num doesn't match to length of hdr_path")
+    required_columns = ["hdr_path", "hole_num", "box_num"]
+    columns = input_df.columns.to_list()
+    missing_columns = [c for c in required_columns if c not in columns]
+    if missing_columns:
+        raise ValueError(f"Missing required column(s): {missing_columns}.")
 
-    if len(input_df["hole_num"]) == len(input_df["hdr_path"]):
+    if len(input_df["box_num"]) != len(input_df["hdr_path"]):
+        raise ValueError("Length of box_num doesn't match length of hdr_path")
+
+    if len(input_df["hole_num"]) != len(input_df["hdr_path"]):
+        raise ValueError("Length of hole_num doesn't match length of hdr_path")
+    
+    # Assume the user does not want to number the boxes
+    no_numbering = (input_df["box_num"].isna().all()) or (input_df["hole_num"].isna().all())
+    
+    if not no_numbering:
         core_box_dupes = input_df[
             input_df.duplicated(subset=["hole_num", "box_num"], keep=False)
         ]
@@ -396,12 +410,25 @@ def read_input_csv(csv_path: Union[str, Path]) -> Tuple:
             raise ValueError(
                 f"box_num is NOT strictly increasing within hole:\n{bad_rows}"
             )
+    
+    hdr_paths = input_df["hdr_path"].to_list()
 
-    hdr_paths, hole_nums, box_nums = [
-        input_df[col].tolist() for col in ["hdr_path", "hole_num", "box_num"]
-    ]
+    if "mask_path" in input_df.columns:
+        if len(input_df["mask_path"]) != len(input_df["hdr_path"]):
+            raise ValueError("Length of mask_path doesn't match length of hdr_path")
+        
+        mask_paths = input_df["mask_path"].to_list()
+    else:
+        mask_paths = None
+    
+    if no_numbering:
+        hole_nums = None
+        box_nums = None
+    else:
+        hole_nums = input_df["hole_num"].tolist()
+        box_nums = input_df["box_num"].tolist()
 
-    return hdr_paths, hole_nums, box_nums
+    return hdr_paths, hole_nums, box_nums, mask_paths
 
 
 def open_dataset(
@@ -414,12 +441,12 @@ def open_dataset(
     """Opens single corebox as xarray dataset.
 
     Args:
-        hdr_path (Union[str, Path]): Path to the hdr file
+        hdr_path (str | Path): Path to the hdr file
         box_num (int, optional): Integer id for the corebox. Defaults to 0.
-        hole_num (Optional[int], optional): Integer id for the drill hole. Defaults to None.
-        mask_path (Optional[Union[str, Path]], optional): Path to the mask file. Defaults to None.
-        mask_id (Optional[int], optional): Integer value used for masking. Defaults to None.
-            If mask_path is None and mask_id is provided, will search for a .png file with matching name
+        hole_num (int, optional): Integer id for the drill hole. Defaults to None.
+        mask_path (str | Path, optional): Path to the mask file. Defaults to None.
+        mask_id (int, optional): Integer value used for masking. Defaults to None.
+            If mask_path is None and mask_id is provided, will search for a .png file with matching name 
             in the same directory as the hdr_path.
 
     Returns:
@@ -479,8 +506,7 @@ def open_mfdataset(
     box_nums: Optional[list] = None,
     hole_nums: Optional[list] = None,
     mask_id: Optional[int] = None,
-    mask_paths: Optional[list] = None,
-    input_csv: Optional[Union[str, Path]] = None,
+    mask_paths: Optional[list] = None
 ) -> xr.Dataset:
     """Open multiple coreboxes as xarray dataset.
 
@@ -488,14 +514,11 @@ def open_mfdataset(
     Integer id's can be given to identify each corebox uniquely (e.g., hole=10, box=3)
 
     Args:
-        file_paths (list): list of filepaths to ENVI .hdr files
-        box_nums (Optional[list], optional): List of corebox ids corresponding to filepaths Defaults to None.
-        hole_nums (Optional[list], optional): List of holeids corresponding to filepaths. Defaults to None.
-        mask_id (Optional[int], optional): Integer value that is selected for masking. Defaults to None.
-        mask_paths (Optional[list], optional): List of mask paths corresponding to filepaths. Defaults to None.
-        input_csv (Optional[Union[str, Path]], optional): Path to .csv file with columns [hdr_path, hole_num, box_num].
-            If provided, values will override file_paths, box_nums and hole_nums parameters.
-
+        file_paths (list, optional): list of filepaths to ENVI .hdr files
+        box_nums (list, optional): List of corebox ids corresponding to filepaths Defaults to None.
+        hole_nums (list, optional): List of holeids corresponding to filepaths. Defaults to None.
+        mask_id (int, optional): Integer value that is selected for masking. Defaults to None.
+        mask_paths (list, optional): List of mask paths corresponding to filepaths. Defaults to None.
     Returns:
         xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
     """
@@ -512,11 +535,6 @@ def open_mfdataset(
 
     if mask_paths is None:
         mask_paths = [None] * len(file_paths)
-
-    # TODO: mask_paths from csv
-    # Override and get inputs from the csv
-    if input_csv is not None:
-        file_paths, hole_nums, box_nums = read_input_csv(input_csv)
 
     datasets = []
     for file, box_num, hole_num, mask_path in zip(
@@ -537,3 +555,36 @@ def open_mfdataset(
     ds = xr.concat(datasets, dim="box")
 
     return ds
+
+
+def open_dataset_from_csv(
+    input_csv: Union[str, Path],
+    sep: str = ",",
+    mask_id: int = None
+) -> xr.Dataset:
+    """
+    Opens xarray dataset that is composed from multiple hyperspectral corebox images.
+
+    Args:
+        input_csv (str | Path): Path to .csv file with required columns 'hdr_path', 'hole_num', 
+            'box_num' and optional column 'mask_path'. If no mask paths are defined and a mask_id
+            is set, will match each .hdr file to a .png file of the same name if able.
+        sep (str, optional): Separator to use when reading .csv. Default is ','.
+        mask_id (int, optional): Integer value that is selected for masking. Defaults to 255 for 
+            .hdr files that have corresponding mask paths set, otherwise None.
+    
+    Returns:
+        xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
+    """
+    file_paths, hole_nums, box_nums, mask_paths = read_input_csv(input_csv, sep)
+
+    if mask_paths is not None:
+        mask_paths = [mask if mask != "" else None for mask in mask_paths]
+
+    return open_mfdataset(
+        file_paths=file_paths,
+        box_nums=box_nums,
+        hole_nums=hole_nums,
+        mask_id=mask_id,
+        mask_paths=mask_paths
+    )

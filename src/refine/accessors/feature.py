@@ -7,7 +7,7 @@ import xarray as xr
 from matplotlib.colors import ListedColormap
 from matplotlib.pyplot import Figure
 
-reference_features_path = Path(__file__).parent / "../reference/spectral_features.csv"
+reference_features_path = (Path(__file__).parent / "../reference/spectral_features.csv").resolve()
 all_features = pd.read_csv(reference_features_path, sep=";")
 
 
