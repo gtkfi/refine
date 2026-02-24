@@ -1,4 +1,4 @@
-feature_id;absorption_type;feature_start_nm;feature_end_nm;cr_start_nm;cr_end_nm;feature_description;reference;Notes
+feature;absorption_type;feature_start_nm;feature_end_nm;cr_start_nm;cr_end_nm;association;reference;Notes
 524;trough;514;534;490;1000;Nd3+, Bastnäsite, Parisite, Sovite, Raughalite, Britholite, Synchysite;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
 580;trough;570;590;490;1000;Nd3+, Sm3+, Sovite, Raughalite, Britholite, Bastnäsite, Parisite, Synchysite ;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
 625;trough;615;635;490;1000;Nd3+, Sm3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
@@ -31,8 +31,8 @@ feature_id;absorption_type;feature_start_nm;feature_end_nm;cr_start_nm;cr_end_nm
 3000;trough;3000;3000;2650;3900;H2O;laukamp2021;
 4000;trough;3930;4150;3800;4200;Carbonate;laukamp2021;
 4470;trough;4470;4470;4350;4550;Quartz;laukamp2021;
-4500;trough;4570;4850;4090;5040;Sulphate;laukamp2021;
-4500;trough;4625;4770;4090;5040;Carbonate;laukamp2021;
+4697;trough;4625;4770;4090;5040;Carbonate;laukamp2021;
+4710;trough;4570;4850;4090;5040;Sulphate;laukamp2021;
 5330;trough;5330;5330;5210;5450;Quartz;laukamp2021;
 5480;trough;5480;5480;5380;5580;Kaolin;laukamp2021;
 6500;peak;6405;6598;6300;6700;Carbonate;laukamp2021;
@@ -43,7 +43,7 @@ feature_id;absorption_type;feature_start_nm;feature_end_nm;cr_start_nm;cr_end_nm
 9920;peak;9920;9920;9800;10150;Feldspar;laukamp2021;
 9900;peak;9900;9900;9500;10200;Vesuvianite;laukamp2021;
 11100;peak;10953;11368;10850;11300;Garnet;laukamp2021;
-11300;peak;11058;11372;10900;11800;Carbonate;laukamp2021;
-11300;trough;11250;11600;11200;11600;Garnet;laukamp2021;
+11215;peak;11058;11372;10900;11800;Carbonate;laukamp2021;
+11425;trough;11250;11600;11200;11600;Garnet;laukamp2021;
 11500;peak;11470;11570;9800;11650;Pyroxene;laukamp2021;
 14000;trough;13200;14000;13000;14000;Carbonate;laukamp2021;
