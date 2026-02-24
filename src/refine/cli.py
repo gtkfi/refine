@@ -2,6 +2,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Generator, Optional, Union
 
+import pandas as pd
 import xarray as xr
 from dask.distributed import Client, LocalCluster
 
@@ -40,6 +41,8 @@ def save_zarr(ds: xr.Dataset, output_path: Union[str, Path]) -> None:
         output_path = output_path.with_suffix(".zarr")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    ds["association"] = [", ".join(assoc.item()) for assoc in ds.association]
     ds.to_zarr(output_path, mode="w", zarr_format=2)
 
 
@@ -54,6 +57,9 @@ def open_zarr(filepath: Union[str, Path]) -> xr.Dataset:
     """
     filepath = Path(filepath)
     ds = xr.open_dataset(filepath, engine="zarr")
+    association = [assoc.item().split(",") for assoc in ds.association]
+    association_idx = pd.Index(association, dtype=object)
+    ds["association"] = association_idx
 
     return ds
 
@@ -76,7 +82,9 @@ def show_available_features(ds: xr.Dataset, output_path: Union[str, Path]) -> No
 def compute_features(
     ds: xr.Dataset,
     output_path: Union[str, Path],
-    selection: Optional[list[Union[int, str]]] = None,
+    feature_csv: str | Path | None = None,
+    select_by_id: int | list[int] | None = None,
+    select_by_association: str | list[str] | None = None,
     workers: Optional[int] = None,
     persist: bool = False,
 ) -> None:
@@ -85,11 +93,11 @@ def compute_features(
     Args:
         ds (xr.Dataset): Xarray dataset containing hyperspectral data.
         output_path (str | Path): Output filepath for the zarr dataset.
-        selection (list(int | str), optional): List of features to be computed.
-            List can contain refer features by names (str) or band centers (int).
-        workers (int, optional): Number of workers to use when computing.
-        persist (bool): If True, load the computed features into memory before saving.
-            Default is False.
+        feature_csv (str | Path, optional): Path to file containing feature info. Defaults to None.
+        select_by_id (int | list[int] | None, optional): Selected feature id(s). Defaults to None.
+        select_by_association (str | list[str] | None, optional): Selected feature association(s). Defaults to None.
+        workers (int, optional): Number of workers to use when computing. Defaults to None
+        persist (bool): If True, load the computed features into memory before saving. Defaults to False.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +105,11 @@ def compute_features(
     ctx = run_with_local_cluster(workers) if workers is not None else nullcontext()
 
     with ctx:
-        feature_ds = ds.feat.compute_features(selection)
+        feature_ds = ds.feat.compute_features(
+            feature_csv=feature_csv,
+            select_by_id=select_by_id,
+            select_by_association=select_by_association,
+        )
         if persist:
             feature_ds = feature_ds.persist()
         save_zarr(feature_ds, output_path)

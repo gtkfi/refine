@@ -150,16 +150,20 @@ class Feature:
 
     def show_available_features(
         self,
-        feature_csv: str | Path = reference_features_path,
+        feature_csv: str | Path | None = None,
     ) -> Figure:
         """Plots feature association matrix based on the feature_csv and dataset wavelenght range.
 
+        If feature_csv is not given, reference_features_csv will be used.
+
         Args:
-            feature_csv (str | Path, optional): Path to the csv file containing features.
-                                                Defaults to reference_features_path.
+            feature_csv (str | Path, optional): Path to the csv file containing features. Defaults to None.
         Returns:
             Figure: Matplotlib figure containing the feature association matrix.
         """
+        if feature_csv is None:
+            feature_csv = reference_features_path
+
         min_wl = float(self._obj.wl[0])
         max_wl = float(self._obj.wl[-1])
 
@@ -257,7 +261,7 @@ class Feature:
 
     def compute_features(
         self,
-        feature_csv: str | Path = reference_features_path,
+        feature_csv: str | Path | None = None,
         select_by_id: int | list[int] | None = None,
         select_by_association: str | list[str] | None = None,
     ) -> xr.Dataset:
@@ -277,6 +281,8 @@ class Feature:
         Returns:
             xr.Dataset: _description_
         """
+        if feature_csv is None:
+            feature_csv = reference_features_path
 
         selected_features = _select_features(
             feature_csv=feature_csv,
