@@ -42,7 +42,8 @@ def save_zarr(ds: xr.Dataset, output_path: Union[str, Path]) -> None:
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    ds["association"] = [", ".join(assoc.item()) for assoc in ds.association]
+    association_str = [", ".join(assoc.item()) for assoc in ds.association]
+    ds = ds.assign_coords(association=("feature", association_str))
     ds.to_zarr(output_path, mode="w", zarr_format=2)
 
 
@@ -59,7 +60,7 @@ def open_zarr(filepath: Union[str, Path]) -> xr.Dataset:
     ds = xr.open_dataset(filepath, engine="zarr")
     association = [assoc.item().split(",") for assoc in ds.association]
     association_idx = pd.Index(association, dtype=object)
-    ds["association"] = association_idx
+    ds = ds.assign_coords(association=("feature", association_idx))
 
     return ds
 
