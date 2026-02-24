@@ -85,10 +85,10 @@ def compute_features(
     Args:
         ds (xr.Dataset): Xarray dataset containing hyperspectral data.
         output_path (str | Path): Output filepath for the zarr dataset.
-        selection (list(int | str), optional): List of features to be computed. 
+        selection (list(int | str), optional): List of features to be computed.
             List can contain refer features by names (str) or band centers (int).
         workers (int, optional): Number of workers to use when computing.
-        persist (bool): If True, load the computed features into memory before saving. 
+        persist (bool): If True, load the computed features into memory before saving.
             Default is False.
     """
     output_path = Path(output_path)
@@ -97,7 +97,7 @@ def compute_features(
     ctx = run_with_local_cluster(workers) if workers is not None else nullcontext()
 
     with ctx:
-        feature_ds = ds.feature.compute_features(selection)
+        feature_ds = ds.feat.compute_features(selection)
         if persist:
             feature_ds = feature_ds.persist()
         save_zarr(feature_ds, output_path)
