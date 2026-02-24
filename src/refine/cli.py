@@ -65,17 +65,22 @@ def open_zarr(filepath: Union[str, Path]) -> xr.Dataset:
     return ds
 
 
-def show_available_features(ds: xr.Dataset, output_path: Union[str, Path]) -> None:
-    """Save available features matrix.
+def show_available_features(
+    ds: xr.Dataset,
+    output_path: str | Path,
+    feature_csv: str | Path | None = None,
+) -> None:
+    """Save available features matrix as plot.
 
     Args:
         ds (xr.Dataset): Xarray dataset containing hyperspectral data.
         output_path (str | Path): Output filepath.
+        feature_csv (str | Path, optional): Path to file containing feature info. Defaults to None.
     """
     output_path = Path(output_path)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig = ds.feature.show_available_features()
+    fig = ds.feat.show_available_features(feature_csv=feature_csv)
 
     fig.savefig(output_path, dpi=300)
 
