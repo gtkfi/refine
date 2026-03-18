@@ -211,6 +211,8 @@ def _assemble_dataset(
     fname: str,
     hole_num: Optional[int] = None,
     img_mask: Optional[np.ndarray] = None,
+    start_depth: float | None = None,
+    end_depth: float | None = None,
 ) -> xr.Dataset:
     """Assembles xarray dataset from the given inputs.
 
@@ -240,6 +242,12 @@ def _assemble_dataset(
 
     if hole_num is not None:
         coords["hole"] = (("box",), np.array([hole_num]))
+
+    if start_depth is not None:
+        coords["start_depth"] = (("box",), np.array([start_depth]))
+
+    if end_depth is not None:
+        coords["end_depth"] = (("box",), np.array([end_depth]))
 
     ds = xr.Dataset(
         data_vars={"reflectance": (("box", "line", "sample", "wl"), img4d)},
@@ -287,6 +295,16 @@ def _infer_mask_id(mask_img: np.ndarray) -> int:
     """
     values, counts = np.unique(mask_img, return_counts=True)
     return int(values[np.argmax(counts)])
+
+
+def _check_depth(depth: list | tuple) -> None:
+    if len(depth) != 2:
+        raise ValueError("both start_depth and end_depth should be given.")
+    if not all(isinstance(d, (int, float)) for d in depth):
+        raise ValueError("Numeric values should be used for depths.")
+    if depth[0] > depth[1]:
+        raise ValueError("start_depth must be smaller than end_depth.")
+    return None
 
 
 def select_files(
@@ -393,10 +411,12 @@ def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
 
     if len(input_df["hole_num"]) != len(input_df["hdr_path"]):
         raise ValueError("Length of hole_num doesn't match length of hdr_path")
-    
+
     # Assume the user does not want to number the boxes
-    no_numbering = (input_df["box_num"].isna().all()) or (input_df["hole_num"].isna().all())
-    
+    no_numbering = (input_df["box_num"].isna().all()) or (
+        input_df["hole_num"].isna().all()
+    )
+
     if not no_numbering:
         core_box_dupes = input_df[
             input_df.duplicated(subset=["hole_num", "box_num"], keep=False)
@@ -410,17 +430,17 @@ def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
             raise ValueError(
                 f"box_num is NOT strictly increasing within hole:\n{bad_rows}"
             )
-    
+
     hdr_paths = input_df["hdr_path"].to_list()
 
     if "mask_path" in input_df.columns:
         if len(input_df["mask_path"]) != len(input_df["hdr_path"]):
             raise ValueError("Length of mask_path doesn't match length of hdr_path")
-        
+
         mask_paths = input_df["mask_path"].to_list()
     else:
         mask_paths = None
-    
+
     if no_numbering:
         hole_nums = None
         box_nums = None
@@ -432,11 +452,13 @@ def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
 
 
 def open_dataset(
-    hdr_path: Union[str, Path],
-    box_num: int = 0,
-    hole_num: Optional[int] = None,
-    mask_path: Optional[Union[str, Path]] = None,
-    mask_id: Optional[int] = None,
+    hdr_path: str | Path,
+    box_num: int = 1,
+    hole_num: int | None = None,
+    mask_path: str | Path | None = None,
+    mask_id: int | None = None,
+    start_depth: float | None = None,
+    end_depth: float | None = None,
 ) -> xr.Dataset:
     """Opens single corebox as xarray dataset.
 
@@ -446,12 +468,15 @@ def open_dataset(
         hole_num (int, optional): Integer id for the drill hole. Defaults to None.
         mask_path (str | Path, optional): Path to the mask file. Defaults to None.
         mask_id (int, optional): Integer value used for masking. Defaults to None.
-            If mask_path is None and mask_id is provided, will search for a .png file with matching name 
+            If mask_path is None and mask_id is provided, will search for a .png file with matching name
             in the same directory as the hdr_path.
 
     Returns:
         xr.Dataset: Dataset that contains data from the single corebox
     """
+    if start_depth is not None and end_depth is not None:
+        _check_depth((start_depth, end_depth))
+
     hdr_path = Path(hdr_path)
     fname = hdr_path.stem
     header = _read_hdr(hdr_path)
@@ -496,17 +521,22 @@ def open_dataset(
         hole_num=hole_num,
         fname=fname,
         img_mask=mask,
+        start_depth=start_depth,
+        end_depth=end_depth,
     )
 
     return ds
 
 
 def open_mfdataset(
-    file_paths: Optional[list] = None,
-    box_nums: Optional[list] = None,
-    hole_nums: Optional[list] = None,
-    mask_id: Optional[int] = None,
-    mask_paths: Optional[list] = None
+    file_paths: list[str | Path] | None = None,
+    box_nums: list[int] | list[None] | None = None,
+    hole_nums: list[int] | list[None] | None = None,
+    mask_id: int | None = None,
+    mask_paths: list[str | Path] | list[None] | None = None,
+    box_start_depths: list[float] | list[None] | None = None,
+    box_end_depths: list[float] | list[None] | None = None,
+    hole_depths: list[tuple[float, float]] | None = None,
 ) -> xr.Dataset:
     """Open multiple coreboxes as xarray dataset.
 
@@ -525,54 +555,70 @@ def open_mfdataset(
     if file_paths is None:
         raise ValueError("Filepaths not given")
 
+    if hole_depths is not None:
+        for depth in hole_depths:
+            _check_depth(depth)
+
     crop_size = _get_trimmed_shape(file_paths=file_paths)
 
-    if hole_nums is None:
-        hole_nums = [None] * len(file_paths)
-
-    if box_nums is None:
-        box_nums = list(range(len(file_paths)))
-
-    if mask_paths is None:
-        mask_paths = [None] * len(file_paths)
+    none_list = [None] * len(file_paths)
+    hole_nums = none_list if hole_nums is None else hole_nums
+    box_nums = list(range(1, len(file_paths) + 1)) if box_nums is None else box_nums
+    mask_paths = none_list if mask_paths is None else mask_paths
+    start_depths = none_list if box_start_depths is None else box_start_depths
+    end_depths = none_list if box_end_depths is None else box_end_depths
 
     datasets = []
-    for file, box_num, hole_num, mask_path in zip(
-        file_paths, box_nums, hole_nums, mask_paths, strict=True
+    for file, box_num, hole_num, mask_path, start_depth, end_depth in zip(
+        file_paths,
+        box_nums,
+        hole_nums,
+        mask_paths,
+        start_depths,
+        end_depths,
+        strict=True,
     ):
-        ds = open_dataset(
+        corebox_ds = open_dataset(
             file,
             box_num=box_num,
             hole_num=hole_num,
             mask_id=mask_id,
             mask_path=mask_path,
+            start_depth=start_depth,
+            end_depth=end_depth,
         )
-        trimmed_ds = ds.isel(
+        trimmed_ds = corebox_ds.isel(
             line=slice(0, crop_size.lines), sample=slice(0, crop_size.samples)
         )
         datasets.append(trimmed_ds)
 
     ds = xr.concat(datasets, dim="box")
 
+    if hole_depths is not None:
+        if hole_nums is None or hole_nums is none_list:
+            raise AttributeError("hole_num needs to be given with hole_depths")
+        else:
+            hnums = list(dict.fromkeys(hole_nums))
+            hole_depth_dict = dict(zip(hnums, hole_depths, strict=True))
+            ds.attrs["hole_depths"] = hole_depth_dict
+
     return ds
 
 
 def open_dataset_from_csv(
-    input_csv: Union[str, Path],
-    sep: str = ",",
-    mask_id: int = None
+    input_csv: Union[str, Path], sep: str = ",", mask_id: int = None
 ) -> xr.Dataset:
     """
     Opens xarray dataset that is composed from multiple hyperspectral corebox images.
 
     Args:
-        input_csv (str | Path): Path to .csv file with required columns 'hdr_path', 'hole_num', 
+        input_csv (str | Path): Path to .csv file with required columns 'hdr_path', 'hole_num',
             'box_num' and optional column 'mask_path'. If no mask paths are defined and a mask_id
             is set, will match each .hdr file to a .png file of the same name if able.
         sep (str, optional): Separator to use when reading .csv. Default is ','.
-        mask_id (int, optional): Integer value that is selected for masking. Defaults to 255 for 
+        mask_id (int, optional): Integer value that is selected for masking. Defaults to 255 for
             .hdr files that have corresponding mask paths set, otherwise None.
-    
+
     Returns:
         xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
     """
@@ -586,5 +632,5 @@ def open_dataset_from_csv(
         box_nums=box_nums,
         hole_nums=hole_nums,
         mask_id=mask_id,
-        mask_paths=mask_paths
+        mask_paths=mask_paths,
     )
