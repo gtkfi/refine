@@ -308,4 +308,6 @@ class Feature:
         if "mask" in self._obj:
             ds["mask"] = self._obj["mask"].astype(bool)
 
+        ds.attrs = self._obj.attrs
+
         return ds
