@@ -6,7 +6,7 @@ from skimage.measure import label, regionprops_table
 from skimage.morphology import disk, erosion, opening
 
 
-def flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
+def _flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
     """Flips the chosen dimension for all of the data variables.
 
     Args:
@@ -22,7 +22,7 @@ def flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
     return flipped_ds
 
 
-def orient_ds(ds: xr.Dataset) -> xr.Dataset:
+def _orient_ds(ds: xr.Dataset) -> xr.Dataset:
     """Orients corebox based on start depth location of the box.
 
     Orients core box so that start depth location (corner of the corebox) sits
@@ -38,7 +38,7 @@ def orient_ds(ds: xr.Dataset) -> xr.Dataset:
     if box_orientation == "horizontal":
         ds = ds.transpose("box", "line", "sample", ..., missing_dims="ignore")
     else:
-        ds = flip_dim(ds, "sample")
+        ds = _flip_dim(ds, "sample")
 
     ds = ds.assign_attrs(correct_origin=True)
 
@@ -357,107 +357,13 @@ def _compute_mean_by_depth(
     return output
 
 
-def _preprocess_for_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
-    """Preprocessing steps that preprocess the dataset before centerline extraction.
-
-    Steps include computation of depths, removing unneccessary data variables and coordinates,
-    and converting filenames into dataset attributes.
-
-    Args:
-        ds (xr.Dataset): Input dataset
-
-    Returns:
-        xr.Dataset: Preprocessed dataset
-    """
-    if "centerline_mask" not in ds.data_vars:
-        ds = ds.core.compute_centerline_mask()
-
-    if "depth_mask_px" not in ds.data_vars:
-        ds = ds.core.compute_px_depth_mask()
-
-    has_start = "start_depth" in ds.coords
-    has_end = "end_depth" in ds.coords
-
-    if has_start and has_end:
-        ds = ds.core.compute_real_depth_mask()
-
-    boxes = ds.coords["box"].values
-    fnames = ds.coords["fname"].values
-    mapping = {int(h): str(f) for h, f in zip(boxes, fnames, strict=True)}
-    ds.attrs["fname"] = mapping
-
-    ds = ds.drop_vars(
-        [
-            "mask",
-            "core_width_px",
-            "core_slot_mask",
-            "fname",
-            "start_depth",
-            "end_depth",
-            "horizontal_distance",
-        ],
-        errors="ignore",
-    )
-
-    return ds
-
-
-def _postprocess_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
-    """Postprocessing steps for centerline dataset.
-
-    Steps include dropping centerline mask, converting depth data variables into coordinates
-    and assingning ds.attrs into individual DataArray attrs.
-
-    Args:
-        ds (xr.Dataset): Flattened centerline dataset.
-
-    Returns:
-        xr.Dataset: Postprocessed centerline dataset.
-    """
-    ds = ds.drop_vars("centerline_mask")
-
-    if "depth_mask_real" in ds.data_vars:
-        ds = ds.set_coords("depth_mask_real").rename({"depth_mask_real": "depth"})
-    if "depth_mask_px" in ds.data_vars:
-        ds = ds.set_coords("depth_mask_px").rename({"depth_mask_px": "depth_px"})
-
-    for name in ds.data_vars:
-        ds[name].attrs.update(ds.attrs)
-
-    return ds
-
-
 @xr.register_dataset_accessor("core")
 class Core:
     def __init__(self, ds: xr.Dataset) -> None:
         if not ds.attrs.get("correct_origin", False):
-            self._obj = orient_ds(ds)
+            self._obj = _orient_ds(ds)
         else:
             self._obj = ds
-
-    def extract_centerline(self) -> xr.Dataset:
-        """Extracts the pixel values by using centerline_mask.
-
-        Extracts the centerline values and the sorts by box and depth_mask_px.
-        Results to flattened dataset with new pix dimension wich equals to
-        centerline pixels.
-
-        Returns:
-            xr.Dataset: Dataset with data from the centerline pixels.
-        """
-        ds = self._obj
-
-        ds = _preprocess_for_centerline_ds(ds)
-
-        flat_mask = ds["centerline_mask"].stack(pix=("box", "sample", "line"))
-        valid_pix = flat_mask.values.nonzero()[0]
-        flat_ds = ds.stack(pix=("box", "sample", "line"))
-        center_line_ds = flat_ds.isel(pix=valid_pix)
-        center_line_ds = center_line_ds.sortby(["box", "depth_mask_px"])
-
-        center_line_ds = _postprocess_centerline_ds(center_line_ds)
-
-        return center_line_ds
 
     def compute_mean_by_depth(self, data_var: str) -> xr.Dataset:
         """Computes the mean of selected data_var based on depth_mask_px.
@@ -768,3 +674,17 @@ class Core:
         ds["core_slot_mask"] = cores
 
         return ds
+
+    def orient_ds(self) -> xr.Dataset:
+        """Orients corebox based on start depth location of the box.
+
+        Orients core box so that start depth location (corner of the corebox) sits
+        in the origin when corebox is displayed with the standard computer graphics convention
+        where image origin is on the upper-left corner.
+
+        Returns:
+            xr.Dataset: Dataset where origin corresponds to start depth location.
+        """
+        ds = self._obj
+        oriented_ds = _orient_ds(ds)
+        return oriented_ds
