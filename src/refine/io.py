@@ -1,5 +1,6 @@
 from pathlib import Path
-from typing import NamedTuple, Optional, Tuple, Union
+from numpy.typing import NDArray
+from typing import NamedTuple, Tuple
 
 import dask.array as da
 import numpy as np
@@ -38,10 +39,10 @@ class ImageShape(NamedTuple):
 
 
 def _parse_bracets(row: str) -> list[str]:
-    """Parses rows that contain bracets or are between bracets in ENVI .hdr files.
+    """Parses rows that contain curly braces or are between braces in ENVI .hdr files.
 
-    Parses rows that describe the same attribute, i.e., rows contain bracets or
-    are between the bracets.
+    Parses rows that describe the same attribute, i.e., rows containing or
+    between curly bracets.
 
     Args:
         row (str): Row of the hdr file.
@@ -68,11 +69,11 @@ def _parse_bracets(row: str) -> list[str]:
     return value
 
 
-def _read_hdr(filepath: Union[str, Path]) -> dict:
+def _read_hdr(filepath: str | Path) -> dict:
     """Reads and parses ENVI hearder (.hdr) file.
 
     Reads ENVI (.hdr) file line by line. Skips the first
-    banner line that contains just "ENVI" string. Then splits the line
+    line that contains just the "ENVI" string. Then splits the line
     based on "=" to key and value. Multiline values between "{" and "}"
     are identified and saved as lists. Returns a header dictionary that contains
     key and value pairs.
@@ -81,12 +82,12 @@ def _read_hdr(filepath: Union[str, Path]) -> dict:
         filepath (str | Path): Path to the .hdr file.
 
     Returns:
-        header (dict): A dictionary of header key/value pairs. Scalar values are stored
+        dict: A dictionary of header key/value pairs. Scalar values are stored
             as strings; brace blocks are stored as lists of strings.
 
     Note:
         - This is a minimal parser. Values in returned dictionary will be either
-            strings or list of strings.
+        strings or list of strings.
 
     """
     with open(filepath, "r") as file:
@@ -112,10 +113,10 @@ def _read_hdr(filepath: Union[str, Path]) -> dict:
 
 @delayed
 def _load_mmap_chunk(
-    filepath: Union[str, Path],
+    filepath: str | Path,
     shape: Tuple,
     dtype: np.dtype,
-) -> np.ndarray:
+) -> NDArray:
     """Return a NumPy slice from a memory-mapped file (delayed).
 
     Opens a given binary file in a read-only mode and returns
@@ -124,13 +125,12 @@ def _load_mmap_chunk(
     time on a worker.
 
     Args:
-        filename (str | Path): Path to the binary file containing the array.
+        filepath (str | Path): Path to the binary file containing the array.
         shape (Tuple): Full array shape to interpret the file bytes.
         dtype (np.dtype): Numpy data type.
-        sl (slice): Dask keyword argument that dask uses for slicing
 
     Returns:
-        numpy.ndarray: The sliced array materialized from the memmap.
+        NDArray: The sliced array materialized from the memmap.
     """
 
     data = np.memmap(filename=filepath, dtype=dtype, mode="r", shape=shape)
@@ -143,8 +143,9 @@ def _parse_dtype(header: dict) -> np.dtype:
 
     Args:
         header (dict): ENVI header info as dictionary.
+
     Returns:
-        npy_dtype (np.dtype): Numpy data type.
+        np.dtype: Numpy data type.
     """
     data_type = header["data type"]
     byte_order = header.get("byte order", "0")
@@ -172,7 +173,7 @@ def _parse_shape(header: dict) -> ImageShape:
 
 
 def _read_img(
-    img_path: Union[str, Path], img_shape: ImageShape, npy_dtype: np.dtype
+    img_path: str | Path, img_shape: ImageShape, npy_dtype: np.dtype
 ) -> da.Array:
     """Reads the hyperspectral image file
 
@@ -209,8 +210,8 @@ def _assemble_dataset(
     wavelengths: list,
     box_num: int,
     fname: str,
-    hole_num: Optional[int] = None,
-    img_mask: Optional[np.ndarray] = None,
+    hole_num: int | None = None,
+    img_mask: NDArray | None = None,
     start_depth: float | None = None,
     end_depth: float | None = None,
 ) -> xr.Dataset:
@@ -222,11 +223,13 @@ def _assemble_dataset(
         wavelengths (list): List of wavelength values that correspond to bands.
         box_num (int): Integer id for corebox.
         fname (str): Filename without the suffix.
-        hole_num (int, optional): Integer id for drillhole.
-        img_mask (np.ndarray, optional): Mask image as numpy array.
+        hole_num (int | None, optional): Integer id for drillhole. Defaults to None.
+        img_mask (NDArray | None, optional): Mask image as numpy array. Defaults to None.
+        start_depth (float | None, optional): Start depth of the corebox. Defaults to None.
+        end_depth (float | None, optional): End depth of the corebox. Defaults to None.
 
     Returns:
-        ds (xr.Dataset): Xarray dataset that contains data from the single core box.
+        xr.Dataset: Xarray dataset that contains data from the single corebox.
     """
     # Add box dimension
     img4d = img_dask[np.newaxis, ...]  # shape: (1, line, sample, bands)
@@ -264,13 +267,13 @@ def _get_trimmed_shape(file_paths: list) -> ImageShape:
 
     Coreboxes can have slightly different dimensions (few pixel differences).
     This function evaluates list of corebox headers to get the smallest corebox shape.
-    This this smallest corebox size can then be used as common shape for multi corebox dataset.
+    This smallest corebox size can then be used as a common shape for a multi corebox dataset.
 
     Args:
         file_paths (list): List of ENVI header files.
 
     Returns:
-        ImageShape (NamedTuple): Named tuple that contains the smallest corebox shape
+        ImageShape (NamedTuple): Named tuple that contains the smallest corebox shape.
     """
     headers = [_read_hdr(f) for f in file_paths]
     shapes = [_parse_shape(h) for h in headers]
@@ -281,14 +284,14 @@ def _get_trimmed_shape(file_paths: list) -> ImageShape:
     return shapes_min
 
 
-def _infer_mask_id(mask_img: np.ndarray) -> int:
+def _infer_mask_id(mask_img: NDArray) -> int:
     """Infers the integer that will be used as mask value.
 
     It is assumed that majority of the mask pixels represent the drill core.
     Therefore the majority value will be returned.
 
     Args:
-        mask_img (np.ndarray): Mask image as nympy array.
+        mask_img (NDArray): Mask image as numpy array.
 
     Returns:
         int: Mask value as integer.
@@ -308,9 +311,9 @@ def _check_depth(depth: list | tuple) -> None:
 
 
 def select_files(
-    root: Union[str, Path],
-    incl_terms: Optional[Union[str, list]] = None,
-    excl_terms: Optional[Union[str, list]] = None,
+    root: str | Path,
+    incl_terms: str | list | None = None,
+    excl_terms: str | list | None = None,
     file_extension: str = "hdr",
 ) -> list:
     """Helper function to filter list of filepaths.
@@ -320,12 +323,12 @@ def select_files(
     hdr is used as default file extension.
     Args:
         root (str | Path): Path to the root folder that contains all of the data.
-        incl_terms (str | list, optional): Term(s) that should be within filepath.
-        excl_terms (str | list, optional): Term(s) that should not be within filepath.
+        incl_terms (str | list | None, optional): Term(s) that should be within filepath. Defaults to None.
+        excl_terms (str | list | None, optional): Term(s) that should not be within filepath. Defaults to None.
         file_extension (str, optional): Filetype. Defaults to "hdr".
 
     Returns:
-        list: list that contains filtered filepaths in sorted order.
+        list: List that contains filtered filepaths in sorted order.
     """
     root = Path(root)
 
@@ -352,19 +355,20 @@ def select_files(
 
 
 def generate_input_csv(
-    root: Union[str, Path],
-    output_path: Optional[Union[str, Path]] = None,
-    incl_terms: Optional[Union[str, list]] = None,
-    excl_terms: Optional[Union[str, list]] = None,
+    root: str | Path,
+    output_path: str | Path | None = None,
+    incl_terms: str | list | None = None,
+    excl_terms: str | list | None = None,
 ) -> None:
     """Generates csv file that acts as template to input files that user can fill.
 
     Args:
         Args:
         root (str | Path): Path to the root folder that contains all of the data.
-        output_path (str | Path, optional): Path to the output csv. csv will be saved as input_files.csv to the root if not given.
-        incl_terms (str | list, optional): Term(s) that should be within filepath.
-        excl_terms (str | list, optional): Term(s) tha should not be within filepath.
+        output_path (str | Path | None, optional): Path to the output csv. Defaults to None, in which case csv will
+                                                   be saved as input_files.csv to the root.
+        incl_terms (str | list | None, optional): Term(s) that should be within filepath. Defaults to None.
+        excl_terms (str | list | None, optional): Term(s) that should not be within filepath. Defaults to None.
     """
 
     hdr_paths = select_files(root, incl_terms=incl_terms, excl_terms=excl_terms)
@@ -380,7 +384,7 @@ def generate_input_csv(
     input_df.to_csv(output_path, index=False)
 
 
-def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
+def read_input_csv(csv_path: str | Path, sep: str = ",") -> Tuple:
     """Reads input csv as pandas dataframe and returns input data needed for file reading.
 
     If hole_nums are given, function conducts also checks to see that box_nums are correct.
@@ -391,12 +395,12 @@ def read_input_csv(csv_path: Union[str, Path], sep: str = ",") -> Tuple:
 
     Raises:
         ValueError: If required columns are missing.
-        ValueError: If hole has duplicate corebox id's.
+        ValueError: If hole has duplicate corebox IDs.
         ValueError: If box_nums do not increase within single hole.
 
     Returns:
         Tuple: Tuple that contains hdr_paths, hole_nums, box_nums, mask_paths (None if
-            no mask paths defined).
+               no mask paths defined).
     """
     input_df = pd.read_csv(csv_path, sep=sep)
 
@@ -465,14 +469,16 @@ def open_dataset(
     Args:
         hdr_path (str | Path): Path to the hdr file
         box_num (int, optional): Integer id for the corebox. Defaults to 0.
-        hole_num (int, optional): Integer id for the drill hole. Defaults to None.
-        mask_path (str | Path, optional): Path to the mask file. Defaults to None.
-        mask_id (int, optional): Integer value used for masking. Defaults to None.
-            If mask_path is None and mask_id is provided, will search for a .png file with matching name
-            in the same directory as the hdr_path.
+        hole_num (int | None, optional): Integer id for the drill hole. Defaults to None.
+        mask_path (str | Path | None, optional): Path to the mask file. Defaults to None.
+        mask_id (int | None, optional): Integer value used for masking. Defaults to None.
+                                        If mask_path is None and mask_id is provided, will search for
+                                        a .png file with matching name in the same directory as the hdr_path.
+        start_depth (float | None, optional): Start depth of the corebox. Defaults to None.
+        end_depth (float | None, optional): End depth of the corebox. Defaults to None.
 
     Returns:
-        xr.Dataset: Dataset that contains data from the single corebox
+        xr.Dataset: Dataset that contains data from the single corebox.
     """
     if start_depth is not None and end_depth is not None:
         _check_depth((start_depth, end_depth))
@@ -541,14 +547,18 @@ def open_mfdataset(
     """Open multiple coreboxes as xarray dataset.
 
     Opens xarray dataset that is composed from multiple hyperspectral corebox images.
-    Integer id's can be given to identify each corebox uniquely (e.g., hole=10, box=3)
+    Integer IDs can be given to identify each corebox uniquely (e.g., hole=10, box=3).
 
     Args:
-        file_paths (list, optional): list of filepaths to ENVI .hdr files
-        box_nums (list, optional): List of corebox ids corresponding to filepaths Defaults to None.
-        hole_nums (list, optional): List of holeids corresponding to filepaths. Defaults to None.
-        mask_id (int, optional): Integer value that is selected for masking. Defaults to None.
-        mask_paths (list, optional): List of mask paths corresponding to filepaths. Defaults to None.
+        file_paths (list[str | Path] | None, optional): List of filepaths to ENVI .hdr files. Defaults to None.
+        box_nums (list[int] | list[None] | None, optional): List of corresponding corebox ids. Defaults to None.
+        hole_nums (list[int] | list[None] | None, optional): List of corresponding hole ids. Defaults to None.
+        mask_id (int | None, optional): Integer value that is selected for masking. Defaults to None.
+        mask_paths (list[str | Path] | list[None] | None, optional): List of corresponding mask paths. Defaults to None.
+        box_start_depths (list[float] | list[None] | None, optional): List of corresponding start depths for each corebox. Defaults to None.
+        box_end_depths (list[float] | list[None] | None, optional): List of corresponding end depths for each corebox. Defaults to None.
+        hole_depths (list[tuple[float, float]] | None, optional): List of corresponding hole depths. Defaults to None.
+
     Returns:
         xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
     """
@@ -606,7 +616,7 @@ def open_mfdataset(
 
 
 def open_dataset_from_csv(
-    input_csv: Union[str, Path], sep: str = ",", mask_id: int = None
+    input_csv: str | Path, sep: str = ",", mask_id: int | None = None
 ) -> xr.Dataset:
     """
     Opens xarray dataset that is composed from multiple hyperspectral corebox images.
@@ -616,7 +626,7 @@ def open_dataset_from_csv(
             'box_num' and optional column 'mask_path'. If no mask paths are defined and a mask_id
             is set, will match each .hdr file to a .png file of the same name if able.
         sep (str, optional): Separator to use when reading .csv. Default is ','.
-        mask_id (int, optional): Integer value that is selected for masking. Defaults to 255 for
+        mask_id (int | None, optional): Integer value that is selected for masking. Defaults to 255 for
             .hdr files that have corresponding mask paths set, otherwise None.
 
     Returns:

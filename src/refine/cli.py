@@ -1,6 +1,6 @@
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Generator, Optional, Union
+from typing import Generator
 
 import pandas as pd
 import xarray as xr
@@ -25,7 +25,7 @@ def run_with_local_cluster(workers: int) -> Generator:
         yield
 
 
-def save_zarr(ds: xr.Dataset, output_path: Union[str, Path]) -> None:
+def save_zarr(ds: xr.Dataset, output_path: str | Path) -> None:
     """Save xarray dataset in zarr format.
 
     Args:
@@ -47,7 +47,7 @@ def save_zarr(ds: xr.Dataset, output_path: Union[str, Path]) -> None:
     ds.to_zarr(output_path, mode="w", zarr_format=2)
 
 
-def open_zarr(filepath: Union[str, Path]) -> xr.Dataset:
+def open_zarr(filepath: str | Path) -> xr.Dataset:
     """Open xarray dataset from zarr file format.
 
     Args:
@@ -75,7 +75,7 @@ def show_available_features(
     Args:
         ds (xr.Dataset): Xarray dataset containing hyperspectral data.
         output_path (str | Path): Output filepath.
-        feature_csv (str | Path, optional): Path to file containing feature info. Defaults to None.
+        feature_csv (str | Path | None, optional): Path to file containing feature info. Defaults to None.
     """
     output_path = Path(output_path)
 
@@ -87,11 +87,11 @@ def show_available_features(
 
 def compute_features(
     ds: xr.Dataset,
-    output_path: Union[str, Path],
+    output_path: str | Path,
     feature_csv: str | Path | None = None,
     select_by_id: int | list[int] | None = None,
     select_by_association: str | list[str] | None = None,
-    workers: Optional[int] = None,
+    workers: int | None = None,
     persist: bool = False,
 ) -> None:
     """Computes selected features and saves them into zarr dataset.
@@ -99,11 +99,11 @@ def compute_features(
     Args:
         ds (xr.Dataset): Xarray dataset containing hyperspectral data.
         output_path (str | Path): Output filepath for the zarr dataset.
-        feature_csv (str | Path, optional): Path to file containing feature info. Defaults to None.
+        feature_csv (str | Path | None, optional): Path to file containing feature info. Defaults to None.
         select_by_id (int | list[int] | None, optional): Selected feature id(s). Defaults to None.
         select_by_association (str | list[str] | None, optional): Selected feature association(s). Defaults to None.
-        workers (int, optional): Number of workers to use when computing. Defaults to None
-        persist (bool): If True, load the computed features into memory before saving. Defaults to False.
+        workers (int | None, optional): Number of workers to use when computing. Defaults to None.
+        persist (bool, optional): If True, load the computed features into memory before saving. Defaults to False.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

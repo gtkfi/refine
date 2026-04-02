@@ -1,5 +1,3 @@
-from typing import Optional
-
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
@@ -11,18 +9,18 @@ def compute_depth(da: xr.DataArray) -> NDArray[np.float64]:
     """Processing logic for downhole plot.
 
     Computes depth value to be used as x-coordinate in downhole plot.
-    if depth is not one of the DataArray coordinates, it is determined from the
-    DataArray attributes. If Depth information is not available in either places
-    Value error is raised.
+    If depth is not one of the DataArray coordinates, it is determined from the
+    DataArray attributes. If depth information is not available in either place,
+    ValueError is raised.
 
     Args:
         da (xr.DataArray): Contains data in flattened downhole form.
 
     Raises:
-        ValueError: Raises error if depth information is not available.
+        ValueError: If depth information is not available.
 
     Returns:
-        tuple: DataArray and xcoordinate values for the downhole plot.
+        NDArray[np.float64]: x-coordinate values for the downhole plot.
     """
     hid = int(da.hole[0])
 
@@ -56,7 +54,14 @@ class VizBox:
         self._obj = da
 
     def _check_dims(self, req_dims: tuple) -> None:
-        """Checks that DataArray dimensions match the required dimensions."""
+        """Checks that DataArray dimensions match the required dimensions.
+
+        Args:
+            req_dims (tuple): Required dimensions for the DataArray.
+
+        Raises:
+            AttributeError: If DataArray dimensions don't match the required dimensions.
+        """
         da = self._obj
         if set(da.dims) != set(req_dims):
             raise AttributeError(
@@ -91,7 +96,7 @@ class VizBox:
         to the vertical dimension (line).
 
         Returns:
-            aspect (float): Aspect ratio of the image
+            float: Aspect ratio of the image
         """
         da = self._obj
         aspect = len(da.sample) / len(da.line)
@@ -105,11 +110,11 @@ class VizBox:
         Default value for divisor is 100, which gives 1 inch for 100 height pixels.
 
         Args:
-            rows_per_inc (int, optional): Divisor, which determines how many image rows (height)
+            rows_per_inch (int, optional): Divisor, which determines how many image rows (height)
             is presented by one inch. Defaults to 100.
 
         Returns:
-            size (float): Image height in inches.
+            float: Image height in inches.
         """
         da = self._obj
         height = len(da.line) / rows_per_inch
@@ -118,19 +123,19 @@ class VizBox:
 
     def _get_image_dimensions(
         self,
-        height: Optional[float] = None,
-        rows_per_inch: Optional[int] = None,
-        aspect_ratio: Optional[float] = None,
+        height: float | None = None,
+        rows_per_inch: int | None = None,
+        aspect_ratio: float | None = None,
     ) -> tuple[float, float]:
         """Computes image dimesions (height and aspect ratio).
 
-        Height and aspect ratio are computed based on DataArray sample and line dimensions
-        if they are not given.
+        If height and aspect ratio are not provided, they are calculated based on DataArray
+        sample and line dimensions.
 
         Args:
-            height (Optional[float]): Image height in inches. Defaults to None.
-            rows_per_inch (Optional[int]): How many vertical pixels are shown per inch. Defaults to None.
-            aspect_ratio (Optional[float]): Aspect ratio of the image (width/height). Defaults to None.
+            height (float | None, optional): Image height in inches. Defaults to None.
+            rows_per_inch (int | None, optional): How many vertical pixels are shown per inch. Defaults to None.
+            aspect_ratio (float | None, optional): Aspect ratio of the image (width/height). Defaults to None.
 
         Returns:
             (height, aspect_ratio) tuple[float, float]: Tuple of height and aspect_ratio.
@@ -148,9 +153,9 @@ class VizBox:
 
     def box_feature(
         self,
-        height: Optional[float] = None,
-        aspect_ratio: Optional[float] = None,
-        rows_per_inch: Optional[int] = None,
+        height: float | None = None,
+        aspect_ratio: float | None = None,
+        rows_per_inch: int | None = None,
         yincrease: bool = False,
         robust_scale: bool = True,
     ) -> Figure:
@@ -158,16 +163,18 @@ class VizBox:
 
         Image height can be controlled either with height or rows_per_inch.
         Image width is determined by multiplying height with aspect ratio.
-        yincrease determines wheter image origin is in top left (yincrease = False)
+        yincrease determines whether image origin is in top left (yincrease = False)
         or in bottom left (yincrease = True). If robust_scale is True, colormap range is
         computed with 2nd and 98th percentiles instead of minimum and maximum values.
 
         Args:
-            height (Optional[float]): Image height in inches. Defaults to None.
-            aspect_ratio (Optional[float]): Aspect ratio of the image (width/height). Defaults to None.
-            rows_per_inch (Optional[int]): How many vertical pixels are shown per inch. Defaults to None.
-            yincrease (bool = False): Wheter image origin is in the top left or bottom left corner of the image. Defaults to False (top-left).
-            robust_scale (bool = True): uses 2nd and 98th percentiles instead of min and max for colormap scaling.
+            height (float | None, optional): Image height in inches. Defaults to None.
+            aspect_ratio (float | None, optional): Aspect ratio of the image (width/height). Defaults to None.
+            rows_per_inch (int | None, optional): How many vertical pixels are shown per inch. Defaults to None.
+            yincrease (bool, optional): Whether image origin is in the top left or bottom left corner of the image.
+                                        Defaults to False (top-left).
+            robust_scale (bool, optional): uses 2nd and 98th percentiles instead of min and max for colormap scaling.
+                                           Defaults to True.
 
         Returns:
             Figure: Spectral feature within a single corebox.
@@ -221,30 +228,31 @@ class VizBox:
 
     def box_rgb(
         self,
-        scale_factor: Optional[int] = None,
-        height: Optional[float] = None,
-        aspect_ratio: Optional[float] = None,
-        rows_per_inch: Optional[int] = None,
+        scale_factor: int | None = None,
+        height: float | None = None,
+        aspect_ratio: float | None = None,
+        rows_per_inch: int | None = None,
         yincrease: bool = False,
     ) -> Figure:
         """Extracts bands that correspond to RGB wavelengths and produces RGB image.
 
-        Extracts bands corresponding to RGB if they are available in the wavelenght range and
+        Extracts bands corresponding to RGB if they are available in the wavelength range and
         produces RGB image. If scale_factor is not given, it is guessed from the datatype. With integer datatype
-        scalefactor of 10000 is used, else scalefactor is 1.
+        a scale factor of 10000 is used, else scale factor is 1.
 
         Args:
-            scale_factor (int): Scaling factor for reflectance.
-            height (Optional[float]): Image height in inches. Defaults to None.
-            aspect_ratio (Optional[float]): Aspect ratio of the image (width/height). Defaults to None.
-            rows_per_inch (Optional[int]): How many vertical pixels are shown per inch. Defaults to None.
-            yincrease (bool = False): Wheter image origin is in the top left or bottom left corner of the image. Defaults to False (top left).
+            scale_factor (int | None, optional): Scaling factor for reflectance. Defaults to None.
+            height (float | None, optional): Image height in inches. Defaults to None.
+            aspect_ratio (float | None, optional): Aspect ratio of the image (width/height). Defaults to None.
+            rows_per_inch (int | None, optional): How many vertical pixels are shown per inch. Defaults to None.
+            yincrease (bool, optional): Whether image origin is in the top left or bottom left corner of the image.
+                                        Defaults to False (top left).
 
         Raises:
-            ValueError: Raises error if DataArray doesn't contain wavelenghts for RGB.
+            ValueError: If DataArray doesn't contain wavelengths for RGB.
 
         Returns:
-            Figure: RGB imge of the single corebox.
+            Figure: RGB image of the single corebox.
         """
         self._check_dims(req_dims=("line", "sample", "wl"))
         da = self._obj
@@ -306,8 +314,8 @@ class VizBox:
         Produces downhole plot from the single drill hole, i.e. input DataArray needs to have
         data only from one drill hole. Smoothing can be applied by using rolling mean, in which
         window size is controlled with window argument. Real depth values can be plotted into
-        x-axis if available. If realdepths are not available corebox id is used as label in x-axis
-        and corebox id locations indicate beginning of each corebox within dowholeplot.
+        x-axis if available. If real depths are not available corebox id is used as label in x-axis
+        and corebox id locations indicate beginning of each corebox within downholeplot.
 
         Args:
             window (int | None, optional): Size of window used in rolling mean. Defaults to None.
@@ -317,7 +325,7 @@ class VizBox:
             figsize (tuple, optional): Size of the plot. Defaults to (12, 7).
 
         Returns:
-            Figure: _description_
+            Figure: Downhole plot of the single drill hole.
         """
         self._check_downhole()
         da = self._obj
