@@ -1,6 +1,12 @@
+import warnings
+
 import dask.array as da
 import dask.dataframe as dd
+import rasterio
 import xarray as xr
+from rasterio.errors import NotGeoreferencedWarning
+
+warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
 
 
 @xr.register_dataset_accessor("write")
@@ -9,12 +15,22 @@ class WriteDataset:
         self._obj = ds
 
     def downhole_features(self, filepath: str) -> None:
+        """Saves downhole features as csv file.
+
+        Args:
+            filepath (str): Filepath were downhole features are saved
+
+        Raises:
+            ValueError: Downhole features cannot be saved if coordinates are missing.
+        """
         ds = self._obj
 
         required = {"absorption_metric", "feature", "depth"}
         coords = set(ds.coords)
         if coords.intersection(required) != required:
-            f"Saving downhole features as csv requires: {required}, got {tuple(ds.dims)}."
+            raise ValueError(
+                f"Saving downhole features as csv requires: {required}, got {tuple(ds.dims)}."
+            )
 
         row_chunks = ds.depth.data.chunks[0]
 
@@ -45,3 +61,49 @@ class WriteDataset:
         df["box"] = df["box"].astype("int64")
 
         df.to_csv(filepath, single_file=True, index=False)
+
+
+@xr.register_dataarray_accessor("write")
+class WriteDataArray:
+    def __init__(self, da: xr.DataArray) -> None:
+        self._obj = da
+
+    def tiff_features(self, filepath: str) -> None:
+        """Writes absorption features as tiff file.
+
+        There will be one named band for each metric for both absorption metrics and
+        for each absorption feature. Thus, total number of bands in the resulting raster
+        is features * 2.
+
+        Args:
+            filepath (str): Filepath where the resulting raster will be saved.
+
+        Raises:
+            ValueError: Raster cannot be written if there is no computed absorption features.
+        """
+        da = self._obj
+
+        if "feature" not in da.dims and "absorption_metric" not in da.dims:
+            raise ValueError("No absorption features found")
+
+        stacked = da.stack(band=("feature", "absorption_metric"))
+        stacked = stacked.transpose("band", "line", "sample")
+
+        band_tuples = stacked.band.values
+        band_names = [f"{f}_{m}" for (f, m) in band_tuples]
+
+        profile = {
+            "driver": "GTiff",
+            "height": stacked.shape[1],
+            "width": stacked.shape[2],
+            "count": stacked.shape[0],
+            "dtype": stacked.dtype,
+            "crs": None,
+            "transform": None,
+        }
+
+        with rasterio.open(filepath, "w", **profile) as dst:
+            dst.write(stacked.values)
+
+            for i, name in enumerate(band_names, start=1):
+                dst.set_band_description(i, name)

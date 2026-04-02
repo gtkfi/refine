@@ -3,6 +3,14 @@ from .accessors.downhole import Downhole
 from .accessors.feat import Feature
 from .accessors.spectral import Spectral
 from .accessors.viz import VizBox
-from .accessors.write import WriteDataset
+from .accessors.write import WriteDataArray, WriteDataset
 
-__all__ = ["Spectral", "Feature", "VizBox", "Core", "WriteDataset", "Downhole"]
+__all__ = [
+    "Spectral",
+    "Feature",
+    "VizBox",
+    "Core",
+    "WriteDataset",
+    "WriteDataArray",
+    "Downhole",
+]
