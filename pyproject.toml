@@ -73,6 +73,25 @@ dependencies = [
   "zarr>=3.1.5"
 ]
 
+[tool.hatch.envs.test]
+dependencies = [
+  "dask>=2024.7.1",
+  "hypothesis",
+  "matplotlib>=3.10.8",
+  "numba>=0.61.2",
+  "numpy>=1.26.4",
+  "pandas>=2.2.3",
+  "pyarrow",
+  "pytest",
+  "pytest-cov",
+  "scikit-image>=0.25.2",
+  "xarray>=2024.6.0",
+]
+
+[tool.hatch.envs.test.scripts]
+run = "pytest {args:tests}"
+cov = "pytest --cov {args:tests}"
+
 [tool.coverage.run]
 source_pkgs = ["refine", "tests"]
 branch = true

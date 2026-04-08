@@ -1,0 +1,45 @@
+ENVI
+lines = 600
+samples = 75
+bands = 15
+header offset = 0
+file type = ENVI Standard
+data type = 12
+interleave = bil
+x start = 0
+y start = 0
+reflectance scale factor = 10000
+band names = {
+band 1,
+band 2,
+band 3,
+band 4,
+band 5,
+band 6,
+band 7,
+band 8,
+band 9,
+band 10,
+band 11,
+band 12,
+band 13,
+band 14,
+band 15
+}
+wavelength = {
+481.2400,
+484.6400,
+488.0400,
+491.4400,
+494.8400,
+498.2400,
+501.6400,
+505.0400,
+508.4500,
+511.8500,
+515.2600,
+518.6600,
+522.0700,
+525.4800,
+528.8900
+}

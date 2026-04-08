@@ -79,7 +79,7 @@ def _compute_horizontal_distance(mask: NDArray[np.bool_]) -> NDArray[np.uint16]:
 def _compute_core_length(slot_mask: NDArray[np.uint8]) -> int:
     """Computes the total px length of core within a box.
 
-    Computest the length of segments based on the slot_mask, which
+    Computes the length of segments based on the slot_mask, which
     is a mask that identifies core segments based on the slot they belong.
 
     Args:

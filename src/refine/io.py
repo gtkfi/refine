@@ -175,7 +175,7 @@ def _parse_shape(header: dict) -> ImageShape:
 def _read_img(
     img_path: str | Path, img_shape: ImageShape, npy_dtype: np.dtype
 ) -> da.Array:
-    """Reads the hyperspectral image file
+    """Reads the hyperspectral image file into a Dask array.
 
     Args:
         img_path (str | Path): Path to the hyperspectral image.
