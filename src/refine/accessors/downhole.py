@@ -2,16 +2,16 @@ import xarray as xr
 
 
 def _preprocess_for_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
-    """Preprocessing steps that preprocess the dataset before centerline extraction.
+    """Performs preprocessing steps on the dataset before centerline extraction.
 
     Steps include computation of depths, removing unneccessary data variables and coordinates,
     and converting filenames into dataset attributes.
 
     Args:
-        ds (xr.Dataset): Input dataset
+        ds (xr.Dataset): Input dataset.
 
     Returns:
-        xr.Dataset: Preprocessed dataset
+        xr.Dataset: Preprocessed dataset.
     """
     if "centerline_mask" not in ds.data_vars:
         ds = ds.core.compute_centerline_mask()
@@ -50,7 +50,7 @@ def _postprocess_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
     """Postprocessing steps for centerline dataset.
 
     Steps include dropping centerline mask, converting depth data variables into coordinates
-    and assingning ds.attrs into individual DataArray attrs.
+    and assigning ds.attrs into individual DataArray attrs.
 
     Args:
         ds (xr.Dataset): Flattened centerline dataset.
@@ -85,8 +85,8 @@ class Downhole:
     def extract_centerline(self) -> xr.Dataset:
         """Extracts the pixel values by using centerline_mask.
 
-        Extracts the centerline values and the sorts by box and depth_mask_px.
-        Results to flattened dataset with new pix dimension wich equals to
+        Extracts the centerline values and sorts by box and depth_mask_px.
+        Results to flattened dataset with new pix dimension which equals to
         centerline pixels.
 
         Returns:
@@ -107,7 +107,7 @@ class Downhole:
         return center_line_ds
 
     def composite(self, length: int) -> xr.Dataset:
-        """Makes downhole composite by avaraging values from the chosen length in pixels.
+        """Makes downhole composite by averaging values from the chosen length in pixels.
 
         Args:
             length (int): Composite length in pixels.

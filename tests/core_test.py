@@ -1,0 +1,129 @@
+import math
+import numpy as np
+import pytest
+
+from refine.accessors.core import (
+    _compute_horizontal_distance,
+    _label_core_slot,
+    _detect_core_slot,
+    _compute_depth_mask_px,
+    _compute_depth_mask_real,
+)
+
+
+def generate_mask(
+        core_width=5,
+        core_height=15,
+        gap=3,
+        n_cores=3,
+        n_fractures=10
+    ):
+    """
+    Generate a mask for testing.
+    """
+    if core_width <= 1:
+        core_width = 2
+
+    if gap >= core_width:
+        gap = core_width - 1
+
+    height = 3 * core_height + 2 * gap
+    width = n_cores * core_width + (n_cores + 1) * gap
+
+    mask = np.zeros((height, width), dtype=bool)
+
+    for i in range(n_cores):
+        x_start = gap + i * (core_width + gap)
+        y_start = gap
+        mask[y_start:height - gap, x_start:x_start + core_width] = True
+
+    # Include some fractures
+    rng = np.random.default_rng(seed=42)
+    fracture_width = gap + 1
+
+    for _ in range(n_fractures):
+        # Pick a random row within the core region (not in the gap)
+        row = rng.integers(gap, height - gap)
+
+        # Pick a random core
+        core_idx = rng.integers(0, n_cores)
+        x_start = gap + core_idx * (core_width + gap)
+
+        # Pick a random start close to the selected core
+        col_start = x_start - gap + rng.integers(0, core_width + gap + 1)
+        col_start = np.clip(col_start, 0, width - fracture_width)
+
+
+        col_start = x_start + rng.integers(0, core_width - (fracture_width - 1))
+        mask[row, col_start:col_start + fracture_width] = False
+
+    return mask
+
+
+# Dummy masks with expected core width
+dummy_masks_1 = [
+    (generate_mask(n_cores=10, core_width=5), 5),
+    (generate_mask(n_cores=10, core_width=2), 1),
+    (generate_mask(n_cores=10, core_width=10, n_fractures=100), 10),
+]
+
+
+# Dummy masks with threshold and expected number of cores
+dummy_masks_2 = [
+    (generate_mask(n_cores=3, core_width=5), 2.5, 3),
+    (generate_mask(n_cores=5, core_width=5), 2.5, 5),
+    (generate_mask(n_cores=5, core_width=5, n_fractures=100), 2.5, 5)
+]
+
+
+@pytest.fixture
+def dummy_mask():
+    return generate_mask()
+
+
+def test_compute_horizontal_distance_values_not_too_large(dummy_mask):
+    result = _compute_horizontal_distance(dummy_mask)
+    assert np.any(result > 0)
+
+    core_width = 5
+    assert np.all(result <= math.ceil(core_width / 2.0))
+
+
+@pytest.mark.parametrize("mask, expected_core_width", dummy_masks_1)
+def test_compute_core_width_result_not_too_large(mask, expected_core_width):
+    result = _compute_horizontal_distance(mask)
+    assert np.any(result > 0)
+
+    assert np.all(result <= math.ceil(expected_core_width / 2.0))
+
+
+def test_label_core_slot_produces_correct_number_of_labels():
+    a = np.array([0.02086806, 0.02301879, 0.0970922, 0.03738944, 0.02969653, 0.06434228, 0.00087473, 0.04366226, 0.03861327, 0.07436196, 0.0605465 , 0.01839311, 0.11984504, 0.10053202, 0.0328456, 0.01521074, 0.05631577, 0.00243559, 0.01423602])
+    threshold = 0.005
+    result = _label_core_slot(a, threshold)
+
+    assert len(np.unique_values(result)) == 8
+
+
+@pytest.mark.parametrize("mask, threshold, expected_n_cores", dummy_masks_2)
+def test_detect_core_slot_identifies_core_slots(mask, threshold, expected_n_cores):
+    result = _detect_core_slot(mask, threshold)
+
+    assert result[0, :].sum() == 0
+    assert len(np.unique_values(result)) == expected_n_cores + 1
+
+
+def test_compute_depth_mask_px_values_grow_with_depth(dummy_mask):
+    result = _compute_depth_mask_px(dummy_mask)
+
+    assert result.shape == dummy_mask.shape
+    assert np.all(result[~dummy_mask] == 0)
+
+    is_non_decreasing = np.all(np.diff(result, axis=0) >= 0, axis=0)
+    assert np.all(is_non_decreasing)
+
+
+def test_compute_depth_mask_real_raises_error_when_mask_has_too_few_core_pixels():
+    mask = np.array([[True, False], [False, False]])
+    with pytest.raises(ValueError):
+        _compute_depth_mask_real(mask, 5, 10)

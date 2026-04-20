@@ -1,4 +1,5 @@
 from itertools import chain
+from numpy.typing import NDArray
 from pathlib import Path
 from typing import Iterable, Tuple
 
@@ -19,9 +20,9 @@ def _select_features(
     select_by_id: int | Iterable[int] | None,
     select_by_association: str | Iterable[str] | None,
 ) -> pd.DataFrame:
-    """Selects features from the csv file by their ID or association.
+    """Selects features from the csv file by ID or association.
 
-    Features can be selected either by their ID or by their association.
+    Features can be selected either by ID or by association.
     ID corresponds to the central position of spectral feature in nm (int).
     Association corresponds to str names like "Amphibole" or "Nd3+".
     If no selection is provided, all features within a feature_csv will be considered
@@ -78,9 +79,9 @@ def _select_features(
 
 def _feature_association_matrix(
     feature_csv: str | Path, wl_range: Tuple[float, float]
-) -> Tuple[np.ndarray, list, list]:
+) -> Tuple[NDArray, list, list]:
     """Generates boolean feature association matrix based on the feature_csv and
-       given wavelenght range.
+       given wavelength range.
 
     Feature association matrix has feature IDs (wavelengths in nm) in the x-axis
     and associated minerals or elements in the y-axis.
@@ -88,13 +89,14 @@ def _feature_association_matrix(
     Args:
         feature_csv (str | Path): Path to the csv file containing features.
         wl_range (Tuple[float, float]): Tuple of floats that define the lower (wl_range[0]) and
-                                        upper (wl_range[1]) bounds of the wavelenght range.
+                                        upper (wl_range[1]) bounds of the wavelength range.
+
     Raises:
         KeyError: Duplicate ID values for features within the feature_csv.
         ValueError: wl_range doesn't contain upper or lower wl bound.
 
     Returns:
-        Tuple[np.ndarray, list, list]: feature association matrix with matching x and y labels.
+        Tuple[NDArray, list, list]: feature association matrix with matching x and y labels.
     """
     if len(wl_range) != 2:
         raise ValueError("Wavelength range needs to be defined with min and max bounds")
@@ -152,12 +154,13 @@ class Feature:
         self,
         feature_csv: str | Path | None = None,
     ) -> Figure:
-        """Plots feature association matrix based on the feature_csv and dataset wavelenght range.
+        """Plots feature association matrix based on the feature_csv and dataset wavelength range.
 
-        If feature_csv is not given, reference_features_csv will be used.
+        If feature_csv is not given, reference features will be used.
 
         Args:
-            feature_csv (str | Path, optional): Path to the csv file containing features. Defaults to None.
+            feature_csv (str | Path | None, optional): Path to the csv file containing features. Defaults to None.
+
         Returns:
             Figure: Matplotlib figure containing the feature association matrix.
         """
@@ -216,7 +219,7 @@ class Feature:
             features (pd.DataFrame): Dataframe that contains info about computed features.
 
         Returns:
-            Tuple[list[xr.DataArray], list[int], list[str]]: Returns tuple that contains computed
+            Tuple[list[xr.DataArray], list[int], list[str]]: Tuple that contains computed
                                                              features and their ids and associations.
         """
         ds = self._obj
@@ -265,11 +268,11 @@ class Feature:
         select_by_id: int | list[int] | None = None,
         select_by_association: str | list[str] | None = None,
     ) -> xr.Dataset:
-        """Computes features based on inputted csv and selection.
+        """Computes features based on input csv and selection.
 
         Computes features based on feature_csv and selection which can be made with feature IDs or
-        with feature associations. feature ID is integer that relates to the central position of
-        spectral feature. Association is string, i.e. mineral or element name like "Ambibole" or "Nd3+".
+        with feature associations. Feature ID is integer that relates to the central position of
+        spectral feature. Association is a string, i.e. mineral or element name like "Ambibole" or "Nd3+".
         If no feature_csv is given, built-in reference features will be computed.
         If no selection is given, all features from the feature_csv will be computed.
 
@@ -279,7 +282,7 @@ class Feature:
             select_by_association (str | list[str] | None, optional): Selected feature association(s). Defaults to None.
 
         Returns:
-            xr.Dataset: _description_
+            xr.Dataset: Dataset containing computed features as DataArrays and their associations as coordinates.
         """
         if feature_csv is None:
             feature_csv = reference_features_path

@@ -10,6 +10,7 @@ def _flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
     """Flips the chosen dimension for all of the data variables.
 
     Args:
+        ds (xr.Dataset): Dataset to flip dimension for.
         dim (str): Name of the dimension to be flipped.
 
     Returns:
@@ -29,6 +30,8 @@ def _orient_ds(ds: xr.Dataset) -> xr.Dataset:
     in the origin when corebox is displayed with the standard computer graphics convention
     where image origin is on the upper-left corner.
 
+    Args:
+        ds (xr.Dataset): Dataset to orient.
 
     Returns:
         xr.Dataset: Dataset where origin corresponds to start depth location.
@@ -59,7 +62,7 @@ def _compute_horizontal_distance(mask: NDArray[np.bool_]) -> NDArray[np.uint16]:
                                   False corresponds to corebox.
 
     Returns:
-        NDArray[np.int32]: Array that contains horizontal distances to closest False
+        NDArray[np.int32]: Array that contains horizontal distances to closest False.
     """
     H, W = mask.shape
     dist = np.where(mask, W + 1, 0).astype(np.int32)
@@ -74,16 +77,16 @@ def _compute_horizontal_distance(mask: NDArray[np.bool_]) -> NDArray[np.uint16]:
 
 
 def _compute_core_length(slot_mask: NDArray[np.uint8]) -> int:
-    """Computest the total px lenght of core within a box.
+    """Computes the total px length of core within a box.
 
-    Computest the length of segments based on the slot_mask, which
+    Computes the length of segments based on the slot_mask, which
     is a mask that identifies core segments based on the slot they belong.
 
     Args:
-        slot_mask (NDArray[np.uint8]): drill core segments identified by slot id.
+        slot_mask (NDArray[np.uint8]): Drill core segments identified by slot id.
 
     Returns:
-        int: Total lenght of the core within corebox as px.
+        int: Total length of the core within corebox as px.
     """
     px_length = 0
     for slot_id in range(1, slot_mask.max() + 1):
@@ -96,7 +99,7 @@ def _compute_core_length(slot_mask: NDArray[np.uint8]) -> int:
 def _compute_core_width(mask: NDArray[np.bool_]) -> int:
     """Computes the drill core width in px based on the mask.
 
-    Scans horizontally the lengths of sequent Trues within the mask.
+    Horizontally scans the lengths of consecutive Trues within the mask.
     Core width is the mode of the scanned lengths. Core width can be
     slightly larger than true width if corebox is tilted.
 
@@ -104,7 +107,7 @@ def _compute_core_width(mask: NDArray[np.bool_]) -> int:
         mask (NDArray[np.bool_]): Mask where True corresponds to drill core.
 
     Returns:
-        int: drill core width in pixels.
+        int: Drill core width in pixels.
     """
     idx = np.flatnonzero(mask)
     diff = np.diff(idx)
@@ -159,18 +162,16 @@ def _open_mask(mask: NDArray[np.bool_], disk_size: int) -> NDArray[np.bool_]:
     return opened_mask
 
 
-def _label_core_slot(
-    core_xcoord: NDArray[np.float64], threshold: int
-) -> NDArray[np.uint8]:
-    """Detects core slots from the core centroid x-coordinates
+def _label_core_slot(core_xcoord: NDArray[np.float64], threshold: int) -> NDArray[np.uint8]:
+    """Detects core slots from the core centroid x-coordinates.
 
     Args:
-        core_xcoord (np.ndarray): x-coordinates of detected cores centroids.
+        core_xcoord (NDArray[np.float64]): x-coordinates of detected cores centroids.
         threshold (int): x-coordinates below threshold are considered to be from the
                          same core slot.
 
     Returns:
-        np.ndarray: Array of integer id's that identify which slot core belongs to.
+        NDArray[np.uint8]: Array of integer IDs that identify which slot core belongs to.
     """
     order = np.argsort(core_xcoord)
     xsorted = core_xcoord[order]
@@ -184,15 +185,15 @@ def _label_core_slot(
 
 
 def _detect_core_slot(mask: NDArray[np.bool_], threshold: int) -> NDArray[np.uint8]:
-    """Detect cores in corebox and identifies them by the core slot the core is in.
+    """Detects cores in corebox and identifies them by the core slot the core is in.
 
     Args:
-        mask (np.ndarray): Boolean mask where True equals core pixels
-        threshold (float): Core segment center x-coordinates below the threshold are
+        mask (NDArray[np.bool_]): Boolean mask where True equals core pixels
+        threshold (int): Core segment center x-coordinates below the threshold are
                            assigned into same core slot.
 
     Returns:
-        np.ndarray: Array that contains cores identified by the coreslot.
+        NDArray[np.uint8]: Array that contains cores identified by the coreslot.
     """
 
     segment_labels = np.array(label(mask))
@@ -254,12 +255,12 @@ def _compute_depth_mask_real(
     """Computes depth mask based on real depths.
 
     Real depth mask is like pixel depth mask but every masked pixel has
-    real depth value. Background values are indentified with zero
+    real depth value. Background values are indentified with zero.
 
     Args:
-        px_depth_mask (NDArray[np.uint32]): Depth in pixels
-        start_depth (float): start depth of the corebox
-        end_depth (float): end depth of the corebox
+        px_depth_mask (NDArray[np.uint32]): Depth in pixels.
+        start_depth (float): Start depth of the corebox.
+        end_depth (float): End depth of the corebox.
 
     Raises:
         ValueError: If corebox doesn't have enough pixels.
@@ -325,17 +326,15 @@ def _compute_centerline(pixel_depth_mask: NDArray[np.uint32]) -> NDArray[np.bool
     return centerline_mask.reshape(pixel_depth_mask.shape)
 
 
-def _compute_mean_by_depth(
-    depth_mask_px: NDArray[np.uint32], feature: NDArray
-) -> NDArray[np.float64]:
-    """_summary_
+def _compute_mean_by_depth(depth_mask_px: NDArray[np.uint32], feature: NDArray) -> NDArray[np.float64]:
+    """Computes mean of the feature by pixel depth.
 
     Args:
-        depth_mask_px (NDArray[np.uint32]): _description_
-        feature (NDArray): _description_
+        depth_mask_px (NDArray[np.uint32]): Depth mask in pixels.
+        feature (NDArray): Feature array to compute mean for.
 
     Returns:
-        NDArray[np.float64]: _description_
+        NDArray[np.float64]: Array with mean values by pixel depth.
     """
     valid = depth_mask_px > 0
     d = depth_mask_px[valid].ravel().astype(np.int64)
@@ -545,7 +544,7 @@ class Core:
                                            in relation to core width. Defaults to 0.1.
 
         Returns:
-            xr.Dataset: Dataset with opened masks.
+            xr.Dataset: Dataset with eroded masks.
         """
         ds = self._obj
 
@@ -581,7 +580,8 @@ class Core:
         corebox.
 
         Returns:
-            xr.Dataset: _description_
+            xr.Dataset: Dataset with additional data variable depth_mask_px
+                        that contains pixel depth mask.
         """
         ds = self._obj
 
@@ -604,6 +604,16 @@ class Core:
         return ds
 
     def compute_real_depth_mask(self) -> xr.Dataset:
+        """Computes real depth mask based on pixel depth mask and start/end
+        depth coordinates.
+
+        Raises:
+            ValueError: If corebox doesn't have start and end depth coordinates.
+
+        Returns:
+            xr.Dataset: Dataset with additional data variable depth_mask_real
+                        that contains real depth mask.
+        """
         ds = self._obj
 
         if "depth_mask_px" not in ds.data_vars:
@@ -643,8 +653,8 @@ class Core:
         Zero is assigned to background where base mask == False.
 
         Args:
-            width_factor (int): Proportion of drill core width that is used as threshold when
-                                clustering core segments. Defaults to half of the core width.
+            width_factor (float): Proportion of drill core width that is used as threshold when
+                                  clustering core segments. Defaults to half of the core width.
 
         Returns:
             xr.Dataset: Dataset with additional data variable core_slot_mask.
