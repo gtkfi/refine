@@ -1,5 +1,4 @@
 from itertools import chain
-from numpy.typing import NDArray
 from pathlib import Path
 from typing import Iterable, Tuple
 
@@ -9,6 +8,7 @@ import pandas as pd
 import xarray as xr
 from matplotlib.colors import ListedColormap
 from matplotlib.pyplot import Figure
+from numpy.typing import NDArray
 
 reference_features_path = (
     Path(__file__).parent / "../reference/spectral_features.csv"
@@ -240,10 +240,12 @@ class Feature:
                 wl_segment = ds.sel(wl=slice(feature.cr_start_nm, feature.cr_end_nm))
 
                 if str(feature.absorption_type).lower() == "peak":
-                    wl_segment["reflectance"] = -1.0 * wl_segment["reflectance"]
+                    upper = False
+                else:
+                    upper = True
 
                 depth_position = (
-                    wl_segment.spectral.remove_continuum()
+                    wl_segment.spectral.remove_continuum(upper=upper)
                     .sel(wl=slice(feature_start, feature_end))
                     .spectral.fit_quadratic()
                 )
