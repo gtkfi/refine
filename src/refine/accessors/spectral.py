@@ -215,6 +215,7 @@ def remove_continuum_chunk(
     chunk_reflectance: NDArray[np.float64],
     chunk_mask: NDArray[np.bool_],
     wl_1d: NDArray[np.float64],
+    has_mask: bool,
     is_upper: bool,
 ) -> NDArray:
     """Apply convex-hull-based continuum removal to a reflectance data chunk.
@@ -269,7 +270,7 @@ def remove_continuum_chunk(
     for idx in prange(n_pixels):
         box, line, sample = unflatten_pixel_index(idx, n_line, n_sample)
 
-        if not chunk_mask[box, line, sample]:
+        if has_mask and not chunk_mask[box, line, sample]:
             chunk_continuum_removed[box, line, sample, :] = np.nan
             continue
 
@@ -410,6 +411,7 @@ def quadratic_fit_chunk(
     chunk_cr_spectra: NDArray[np.float64],
     chunk_mask: NDArray[np.bool_],
     wl_1d: NDArray[np.float64],
+    has_mask: bool,
     min_depth: float,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Refine absorption minima using quadratic fitting on a chunk of spectra.
@@ -471,7 +473,7 @@ def quadratic_fit_chunk(
     for idx in prange(n_pixels):
         box, line, sample = unflatten_pixel_index(idx, n_line, n_sample)
 
-        if chunk_mask[box, line, sample] == 0:
+        if has_mask and not chunk_mask[box, line, sample]:
             chunk_position[box, line, sample] = np.nan
             chunk_depth[box, line, sample] = np.nan
             continue
@@ -503,15 +505,6 @@ def quadratic_fit_chunk(
 class Spectral:
     def __init__(self, xarray_obj):
         self._obj = xarray_obj
-
-        if "mask" in xarray_obj:
-            self.mask = xarray_obj["mask"]
-        else:
-            dims = [d for d in xarray_obj.dims if d != "wl"]
-            coords = {d: xarray_obj.coords[d] for d in dims}
-            shape = tuple(xarray_obj.sizes[d] for d in dims)
-            arr = np.ones(shape, dtype=bool)
-            self.mask = xr.DataArray(arr, dims=dims, coords=coords, name="mask")
 
     def remove_continuum(self, upper: bool = True) -> xr.Dataset:
         """Apply convex-hull-based continuum removal to reflectance spectra.
@@ -548,16 +541,28 @@ class Spectral:
         reflectance = ds.reflectance.astype(np.float64)
         wl_1d = np.asarray(ds.wl.values, dtype=np.float64)
 
+        has_mask = "mask" in ds.data_vars
+
+        if has_mask:
+            mask = ds["mask"]
+        else:
+            mask = xr.zeros_like(
+                reflectance.isel(wl=0, drop=True),
+                dtype=bool,
+            )
+
         cr_spectra = xr.apply_ufunc(
             remove_continuum_chunk,
             reflectance,
-            ds.mask,
+            mask,
             wl_1d,
+            has_mask,
             upper,
             input_core_dims=[
                 ["wl"],
                 [],
                 ["wl"],
+                [],
                 [],
             ],
             output_core_dims=[["wl"]],
@@ -566,11 +571,13 @@ class Spectral:
             output_dtypes=[np.float64],
         )
 
+        data_vars = {"continuum_removed": cr_spectra}
+
+        if has_mask:
+            data_vars["mask"] = ds["mask"]
+
         return xr.Dataset(
-            data_vars={
-                "continuum_removed": cr_spectra,
-                "mask": self.mask,
-            },
+            data_vars=data_vars,
             coords=ds.coords,
             attrs=ds.attrs,
         )
@@ -617,16 +624,28 @@ class Spectral:
 
         wl_1d = np.asarray(ds.wl.values, dtype=np.float64)
 
+        has_mask = "mask" in ds.data_vars
+
+        if has_mask:
+            mask = ds["mask"]
+        else:
+            mask = xr.zeros_like(
+                ds.continuum_removed.isel(wl=0, drop=True),
+                dtype=bool,
+            )
+
         position, depth = xr.apply_ufunc(
             quadratic_fit_chunk,
             ds.continuum_removed,
-            ds.mask,
+            mask,
             wl_1d,
+            has_mask,
             min_depth,
             input_core_dims=[
                 ["wl"],
                 [],
                 ["wl"],
+                [],
                 [],
             ],
             output_core_dims=[
@@ -638,12 +657,15 @@ class Spectral:
             output_dtypes=[np.float64, np.float64],
         )
 
+        data_vars = {
+            "absorption_position": position,
+            "absorption_depth": depth,
+        }
+        if has_mask:
+            data_vars["mask"] = ds["mask"]
+
         return xr.Dataset(
-            data_vars={
-                "absorption_position": position,
-                "absorption_depth": depth,
-                "mask": self.mask,
-            },
+            data_vars=data_vars,
             coords=ds.coords,
             attrs=ds.attrs,
         )
