@@ -1,15 +1,15 @@
 feature;absorption_type;feature_start_nm;feature_end_nm;cr_start_nm;cr_end_nm;association;reference;Notes
-524;trough;514;534;490;1000;Nd3+, Bastnäsite, Parisite, Sovite, Raughalite, Britholite, Synchysite;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-580;trough;570;590;490;1000;Nd3+, Sm3+, Sovite, Raughalite, Britholite, Bastnäsite, Parisite, Synchysite ;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-625;trough;615;635;490;1000;Nd3+, Sm3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-677;trough;667;687;490;1000;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-743;trough;733;753;490;1000;Nd3+, Sovite, Raughalite, Britholite, Synchysite, Bastnäsite, Parisite;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-792;trough;782;802;490;1000;Nd3+, Sm3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-799;trough;789;809;490;1000;Nd3+, Bastnäsite, Parisite, Synchysite, Sovite, Raughalite, Britholite;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-864;trough;854;874;490;1000;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-870;trough;860;880;490;1000;Sm3+, Sovite, Raughalite, Britholite;rowan1986;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-889;trough;879;899;490;1000;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
-953;trough;943;963;490;1000;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+524;trough;514;534;474;574;Nd3+, Bastnäsite, Parisite, Sovite, Raughalite, Britholite, Synchysite;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+580;trough;570;590;530;630;Nd3+, Sm3+, Sovite, Raughalite, Britholite, Bastnäsite, Parisite, Synchysite ;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+625;trough;615;635;575;675;Nd3+, Sm3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+677;trough;667;687;627;727;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+743;trough;733;753;693;793;Nd3+, Sovite, Raughalite, Britholite, Synchysite, Bastnäsite, Parisite;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+792;trough;782;802;742;842;Nd3+, Sm3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+799;trough;789;809;749;849;Nd3+, Bastnäsite, Parisite, Synchysite, Sovite, Raughalite, Britholite;rowan1986, turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+864;trough;854;874;814;914;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+870;trough;860;880;820;920;Sm3+, Sovite, Raughalite, Britholite;rowan1986;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+889;trough;879;899;839;939;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
+953;trough;943;963;903;1003;Nd3+, Bastnäsite, Parisite, Synchysite;turner2014;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
 1090;trough;1080;1100;1060;1120;Nd3+, Sovite, Raughalite, Britholite;rowan1986;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
 1250;trough;1240;1260;1220;1280;Nd3+, Sovite, Raughalite, Britholite;rowan1986;feature_start_nm and feature_end_nm are +-10 nm from the feature_id
 1400;trough;1387;1445;1350;1450;OH-bearing;laukamp2021;
