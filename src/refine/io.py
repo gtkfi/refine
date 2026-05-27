@@ -1,5 +1,4 @@
 from pathlib import Path
-from numpy.typing import NDArray
 from typing import NamedTuple, Tuple
 
 import dask.array as da
@@ -7,6 +6,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from dask.delayed import delayed
+from numpy.typing import NDArray
 from PIL import Image
 
 # Mapping from ENVI header data type codes to NumPy dtype codes.
