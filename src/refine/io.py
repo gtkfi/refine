@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import NamedTuple, Tuple
+from typing import NamedTuple, Tuple, cast
 
 import dask.array as da
 import numpy as np
@@ -212,6 +212,8 @@ def _assemble_dataset(
     fname: str,
     hole_num: int | None = None,
     img_mask: NDArray | None = None,
+    img_roi: NDArray | None = None,
+    roi_classes: dict[str, str] | None = None,
     start_depth: float | None = None,
     end_depth: float | None = None,
 ) -> xr.Dataset:
@@ -225,6 +227,8 @@ def _assemble_dataset(
         fname (str): Filename without the suffix.
         hole_num (int | None, optional): Integer id for drillhole. Defaults to None.
         img_mask (NDArray | None, optional): Mask image as numpy array. Defaults to None.
+        img_roi (NDArray | None, optional): ROI image as numpy array. Defaults to None.
+        roi_classes (dict[str, str] | None, optional): ROI class names keyed by class ID. Defaults to None.
         start_depth (float | None, optional): Start depth of the corebox. Defaults to None.
         end_depth (float | None, optional): End depth of the corebox. Defaults to None.
 
@@ -259,7 +263,131 @@ def _assemble_dataset(
     if img_mask is not None:
         ds["mask"] = (("box", "line", "sample"), img_mask[np.newaxis, ...])
 
+    if img_roi is not None:
+        ds["roi"] = (("box", "line", "sample"), img_roi[np.newaxis, ...])
+        if roi_classes is not None:
+            ds.attrs["roi_classes"] = roi_classes
+
     return ds
+
+
+def _read_roi(roi_path: str | Path, img_shape: ImageShape) -> NDArray:
+    """Read an ROI raster and validate that it matches the hyperspectral image shape.
+
+    Args:
+        roi_path (str | Path): Path to the ROI image. Supported formats are PNG and
+            ENVI .hdr plus paired binary image. Pixel value 0 means no ROI; every
+            nonzero integer value is preserved as a class ID.
+        img_shape (ImageShape): Shape of the hyperspectral image.
+
+    Returns:
+        NDArray: Integer ROI array with shape (lines, samples).
+
+    Raises:
+        ValueError: If the ROI image does not match the hyperspectral image shape.
+    """
+    roi_path = Path(roi_path)
+    if roi_path.suffix.lower() == ".hdr":
+        return _read_envi_roi(roi_path, img_shape)
+
+    roi = np.array(Image.open(str(roi_path)))
+
+    if roi.ndim == 3:
+        roi = roi[..., 0]
+
+    expected_shape = (img_shape.lines, img_shape.samples)
+    if roi.shape != expected_shape:
+        raise ValueError(
+            f"ROI image shape {roi.shape} does not match image shape {expected_shape}."
+        )
+
+    if not np.issubdtype(roi.dtype, np.integer):
+        roi = roi.astype(np.uint8)
+
+    return roi
+
+
+def _read_envi_roi(roi_hdr_path: str | Path, img_shape: ImageShape) -> NDArray:
+    """Read a single-band ENVI ROI image and preserve integer class IDs."""
+    roi_hdr_path = Path(roi_hdr_path)
+    header = _read_hdr(roi_hdr_path)
+    roi_shape = _parse_shape(header)
+
+    if roi_shape.bands != 1:
+        raise ValueError("ENVI ROI image must contain exactly one band.")
+
+    expected_shape = (img_shape.lines, img_shape.samples)
+    if (roi_shape.lines, roi_shape.samples) != expected_shape:
+        raise ValueError(
+            f"ROI image shape {(roi_shape.lines, roi_shape.samples)} does not match image shape {expected_shape}."
+        )
+
+    roi_img_path = _find_envi_image_path(roi_hdr_path)
+    roi = np.memmap(
+        filename=roi_img_path,
+        dtype=_parse_dtype(header),
+        mode="r",
+        shape=roi_shape,
+    )
+
+    return np.asarray(roi[:, 0, :])
+
+
+def _find_envi_image_path(hdr_path: Path) -> Path:
+    """Find an ENVI binary image next to a header file."""
+    for extension in (".img", ".dat", ""):
+        candidate = hdr_path.with_suffix(extension)
+        if candidate.exists():
+            return candidate
+
+    raise FileNotFoundError(f"ENVI image file not found for header: {hdr_path}.")
+
+
+def _read_roi_metadata(roi_path: str | Path) -> dict[str, str] | None:
+    """Read ROI class names from an ENVI Classification header."""
+    roi_path = Path(roi_path)
+    if roi_path.suffix.lower() != ".hdr":
+        return None
+
+    header = _read_hdr(roi_path)
+    class_names = header.get("class names")
+    if isinstance(class_names, list):
+        return {str(class_id): name for class_id, name in enumerate(class_names)}
+
+    return None
+
+
+def _normalize_optional_path(path: object) -> str | Path | None:
+    """Normalize optional path inputs from function arguments or CSV cells.
+
+    Args:
+        path (object): Path value to normalize. Strings and Path objects are treated
+            as paths. None, empty strings, pandas NA, and NaN values are treated as
+            missing paths.
+
+    Returns:
+        str | Path | None: Normalized path value, or None when no path is provided.
+
+    Raises:
+        TypeError: If the value is not path-like and is not a recognized missing value.
+    """
+    if path is None:
+        return None
+
+    if path is pd.NA:
+        return None
+
+    if isinstance(path, str):
+        path = path.strip()
+        return path or None
+
+    if isinstance(path, Path):
+        return path
+
+    if isinstance(path, (float, np.floating)) and np.isnan(path):
+        return None
+
+    raise TypeError(f"Expected a path-like value or None, got {type(path).__name__}.")
 
 
 def _get_trimmed_shape(file_paths: list) -> ImageShape:
@@ -399,8 +527,8 @@ def read_input_csv(csv_path: str | Path, sep: str = ",") -> Tuple:
         ValueError: If box_nums do not increase within single hole.
 
     Returns:
-        Tuple: Tuple that contains hdr_paths, hole_nums, box_nums, mask_paths (None if
-               no mask paths defined).
+         Tuple: Tuple that contains hdr_paths, hole_nums, box_nums, mask_paths,
+             roi_paths (None if paths are not defined).
     """
     input_df = pd.read_csv(csv_path, sep=sep)
 
@@ -438,12 +566,14 @@ def read_input_csv(csv_path: str | Path, sep: str = ",") -> Tuple:
     hdr_paths = input_df["hdr_path"].to_list()
 
     if "mask_path" in input_df.columns:
-        if len(input_df["mask_path"]) != len(input_df["hdr_path"]):
-            raise ValueError("Length of mask_path doesn't match length of hdr_path")
-
         mask_paths = input_df["mask_path"].to_list()
     else:
         mask_paths = None
+
+    if "roi_path" in input_df.columns:
+        roi_paths = input_df["roi_path"].to_list()
+    else:
+        roi_paths = None
 
     if no_numbering:
         hole_nums = None
@@ -452,7 +582,7 @@ def read_input_csv(csv_path: str | Path, sep: str = ",") -> Tuple:
         hole_nums = input_df["hole_num"].tolist()
         box_nums = input_df["box_num"].tolist()
 
-    return hdr_paths, hole_nums, box_nums, mask_paths
+    return hdr_paths, hole_nums, box_nums, mask_paths, roi_paths
 
 
 def open_dataset(
@@ -461,6 +591,7 @@ def open_dataset(
     hole_num: int | None = None,
     mask_path: str | Path | None = None,
     mask_id: int | None = None,
+    roi_path: str | Path | None = None,
     start_depth: float | None = None,
     end_depth: float | None = None,
 ) -> xr.Dataset:
@@ -474,6 +605,8 @@ def open_dataset(
         mask_id (int | None, optional): Integer value used for masking. Defaults to None.
                                         If mask_path is None and mask_id is provided, will search for
                                         a .png file with matching name in the same directory as the hdr_path.
+        roi_path (str | Path | None, optional): Path to the ROI image. Pixel value 0 means no ROI;
+                               every nonzero integer value is preserved as a class ID.
         start_depth (float | None, optional): Start depth of the corebox. Defaults to None.
         end_depth (float | None, optional): End depth of the corebox. Defaults to None.
 
@@ -498,7 +631,7 @@ def open_dataset(
 
     wavelengths = [float(w) for w in header["wavelength"]]
 
-    mask_path = mask_path or None
+    mask_path = _normalize_optional_path(mask_path)
     mask_id = mask_id or (255 if mask_path is not None else None)
 
     if (mask_id is not None) and (mask_path is None):
@@ -519,6 +652,19 @@ def open_dataset(
     else:
         mask = None
 
+    roi_path = _normalize_optional_path(roi_path)
+    if roi_path is not None:
+        try:
+            roi = _read_roi(roi_path, img_shape)
+            roi_classes = _read_roi_metadata(roi_path)
+
+        except FileNotFoundError as err:
+            raise FileNotFoundError(f"ROI file not found: {roi_path}.") from err
+
+    else:
+        roi = None
+        roi_classes = None
+
     ds = _assemble_dataset(
         img_dask=img_dask,
         img_shape=img_shape,
@@ -527,6 +673,8 @@ def open_dataset(
         hole_num=hole_num,
         fname=fname,
         img_mask=mask,
+        img_roi=roi,
+        roi_classes=roi_classes,
         start_depth=start_depth,
         end_depth=end_depth,
     )
@@ -539,7 +687,8 @@ def open_mfdataset(
     box_nums: list[int] | list[None] | None = None,
     hole_nums: list[int] | list[None] | None = None,
     mask_id: int | None = None,
-    mask_paths: list[str | Path] | list[None] | None = None,
+    mask_paths: list[str | Path | None] | None = None,
+    roi_paths: list[str | Path | None] | None = None,
     box_start_depths: list[float] | list[None] | None = None,
     box_end_depths: list[float] | list[None] | None = None,
     hole_depths: list[tuple[float, float]] | None = None,
@@ -555,6 +704,7 @@ def open_mfdataset(
         hole_nums (list[int] | list[None] | None, optional): List of corresponding hole ids. Defaults to None.
         mask_id (int | None, optional): Integer value that is selected for masking. Defaults to None.
         mask_paths (list[str | Path] | list[None] | None, optional): List of corresponding mask paths. Defaults to None.
+        roi_paths (list[str | Path] | list[None] | None, optional): List of corresponding ROI paths. Defaults to None.
         box_start_depths (list[float] | list[None] | None, optional): List of corresponding start depths for each corebox. Defaults to None.
         box_end_depths (list[float] | list[None] | None, optional): List of corresponding end depths for each corebox. Defaults to None.
         hole_depths (list[tuple[float, float]] | None, optional): List of corresponding hole depths. Defaults to None.
@@ -572,18 +722,21 @@ def open_mfdataset(
     crop_size = _get_trimmed_shape(file_paths=file_paths)
 
     none_list = [None] * len(file_paths)
+    path_none_list: list[str | Path | None] = [None] * len(file_paths)
     hole_nums = none_list if hole_nums is None else hole_nums
     box_nums = list(range(1, len(file_paths) + 1)) if box_nums is None else box_nums
-    mask_paths = none_list if mask_paths is None else mask_paths
+    mask_paths = path_none_list if mask_paths is None else mask_paths
+    roi_paths = path_none_list if roi_paths is None else roi_paths
     start_depths = none_list if box_start_depths is None else box_start_depths
     end_depths = none_list if box_end_depths is None else box_end_depths
 
     datasets = []
-    for file, box_num, hole_num, mask_path, start_depth, end_depth in zip(
+    for file, box_num, hole_num, mask_path, roi_path, start_depth, end_depth in zip(
         file_paths,
         box_nums,
         hole_nums,
         mask_paths,
+        roi_paths,
         start_depths,
         end_depths,
         strict=True,
@@ -594,6 +747,7 @@ def open_mfdataset(
             hole_num=hole_num,
             mask_id=mask_id,
             mask_path=mask_path,
+            roi_path=roi_path,
             start_depth=start_depth,
             end_depth=end_depth,
         )
@@ -602,7 +756,7 @@ def open_mfdataset(
         )
         datasets.append(trimmed_ds)
 
-    ds = xr.concat(datasets, dim="box")
+    ds = cast(xr.Dataset, xr.concat(datasets, dim="box"))
 
     if hole_depths is not None:
         if hole_nums is None or hole_nums is none_list:
@@ -623,7 +777,7 @@ def open_dataset_from_csv(
 
     Args:
         input_csv (str | Path): Path to .csv file with required columns 'hdr_path', 'hole_num',
-            'box_num' and optional column 'mask_path'. If no mask paths are defined and a mask_id
+            'box_num' and optional columns 'mask_path' and 'roi_path'. If no mask paths are defined and a mask_id
             is set, will match each .hdr file to a .png file of the same name if able.
         sep (str, optional): Separator to use when reading .csv. Default is ','.
         mask_id (int | None, optional): Integer value that is selected for masking. Defaults to 255 for
@@ -632,10 +786,15 @@ def open_dataset_from_csv(
     Returns:
         xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
     """
-    file_paths, hole_nums, box_nums, mask_paths = read_input_csv(input_csv, sep)
+    file_paths, hole_nums, box_nums, mask_paths, roi_paths = read_input_csv(
+        input_csv, sep
+    )
 
     if mask_paths is not None:
-        mask_paths = [mask if mask != "" else None for mask in mask_paths]
+        mask_paths = [_normalize_optional_path(mask) for mask in mask_paths]
+
+    if roi_paths is not None:
+        roi_paths = [_normalize_optional_path(roi) for roi in roi_paths]
 
     return open_mfdataset(
         file_paths=file_paths,
@@ -643,4 +802,5 @@ def open_dataset_from_csv(
         hole_nums=hole_nums,
         mask_id=mask_id,
         mask_paths=mask_paths,
+        roi_paths=roi_paths,
     )

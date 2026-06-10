@@ -1,17 +1,21 @@
-import numpy as np
 import os
-import pytest
 
+import numpy as np
+import pytest
 from dask.array.core import Array
+from PIL import Image
 
 from refine.io import (
+    ImageShape,
+    _check_depth,
+    _get_trimmed_shape,
     _parse_bracets,
-    _read_hdr,
     _parse_dtype,
     _parse_shape,
+    _read_hdr,
     _read_img,
-    _get_trimmed_shape,
-    _check_depth
+    _read_roi,
+    _read_roi_metadata,
 )
 
 
@@ -135,3 +139,83 @@ def test_check_depth_with_wrong_input_type_raises_error():
 def test_check_depth():
     result = _check_depth((0, 15))
     assert result is None
+
+
+def test_read_roi_preserves_png_class_values(tmp_path):
+    roi = np.array([[0, 1, 2], [3, 0, 255]], dtype=np.uint8)
+    roi_path = tmp_path / "roi.png"
+    Image.fromarray(roi).save(roi_path)
+
+    result = _read_roi(roi_path, ImageShape(lines=2, bands=1, samples=3))
+
+    assert result.dtype == np.uint8
+    np.testing.assert_array_equal(result, roi)
+
+
+def test_read_roi_with_wrong_shape_raises_error(tmp_path):
+    roi = np.zeros((2, 3), dtype=np.uint8)
+    roi_path = tmp_path / "roi.png"
+    Image.fromarray(roi).save(roi_path)
+
+    with pytest.raises(ValueError):
+        _read_roi(roi_path, ImageShape(lines=3, bands=1, samples=2))
+
+
+def test_read_roi_reads_envi_classification_values(tmp_path):
+    roi = np.array([[[0, 1, 2]], [[3, 0, 255]]], dtype=np.uint8)
+    roi_hdr_path = tmp_path / "roi.hdr"
+    roi_img_path = tmp_path / "roi.img"
+    roi.tofile(roi_img_path)
+    roi_hdr_path.write_text(
+        "\n".join(
+            [
+                "ENVI",
+                "samples = 3",
+                "lines = 2",
+                "bands = 1",
+                "data type = 1",
+                "interleave = bsq",
+                "file type = ENVI Classification",
+                "header offset = 0",
+                "byte order = 0",
+                "classes = 3",
+                "class names = {",
+                " Unclassified, ROI #2, ROI #1}",
+                "class lookup = {",
+                "   0,   0,   0,   0, 128,   0, 255,   0,   0}",
+            ]
+        )
+    )
+
+    result = _read_roi(roi_hdr_path, ImageShape(lines=2, bands=10, samples=3))
+
+    assert result.dtype == np.uint8
+    np.testing.assert_array_equal(result, roi[:, 0, :])
+
+
+def test_read_roi_metadata_reads_envi_class_names(tmp_path):
+    roi_hdr_path = tmp_path / "roi.hdr"
+    roi_hdr_path.write_text(
+        "\n".join(
+            [
+                "ENVI",
+                "samples = 3",
+                "lines = 2",
+                "bands = 1",
+                "data type = 1",
+                "interleave = bsq",
+                "file type = ENVI Classification",
+                "header offset = 0",
+                "byte order = 0",
+                "classes = 3",
+                "class names = {",
+                " Unclassified, ROI #2, ROI #1}",
+                "class lookup = {",
+                "   0,   0,   0,   0, 128,   0, 255,   0,   0}",
+            ]
+        )
+    )
+
+    roi_classes = _read_roi_metadata(roi_hdr_path)
+
+    assert roi_classes == {"0": "Unclassified", "1": "ROI #2", "2": "ROI #1"}
