@@ -1,17 +1,23 @@
-import numpy as np
 import os
-import pytest
 
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
 from dask.array.core import Array
 
 from refine.io import (
+    ImageShape,
+    _check_depth,
+    _get_trimmed_shape,
+    _normalize_hole_aliases,
     _parse_bracets,
-    _read_hdr,
     _parse_dtype,
     _parse_shape,
+    _read_hdr,
     _read_img,
-    _get_trimmed_shape,
-    _check_depth
+    open_mfdataset,
+    read_input_csv,
 )
 
 
@@ -135,3 +141,142 @@ def test_check_depth_with_wrong_input_type_raises_error():
 def test_check_depth():
     result = _check_depth((0, 15))
     assert result is None
+
+
+def test_normalize_hole_aliases_keeps_numeric_values():
+    result = _normalize_hole_aliases([10, 10, 11])
+
+    assert result.hole_nums == [10, 10, 11]
+    assert result.num_to_name == {}
+
+
+def test_normalize_hole_aliases_maps_names_to_numeric_ids():
+    result = _normalize_hole_aliases(["DDH1", "DDH1", "DDH2"])
+
+    assert result.hole_nums == [1, 1, 2]
+    assert result.num_to_name == {1: "DDH1", 2: "DDH2"}
+
+
+def test_normalize_hole_aliases_all_missing_is_allowed():
+    result = _normalize_hole_aliases([None, np.nan, "   "])
+
+    assert result.hole_nums == [None, None, None]
+    assert result.num_to_name == {}
+
+
+def test_normalize_hole_aliases_rejects_partial_missing_values():
+    with pytest.raises(TypeError, match="fully specified"):
+        _normalize_hole_aliases([1, None])
+
+    with pytest.raises(TypeError, match="fully specified"):
+        _normalize_hole_aliases(["DDH1", " "])
+
+
+def test_normalize_hole_aliases_rejects_mixed_non_missing_types():
+    with pytest.raises(TypeError, match="homogeneous"):
+        _normalize_hole_aliases([1, "DDH1"])
+
+
+def test_read_input_csv_keeps_hole_aliases(tmp_path):
+    csv_path = tmp_path / "input.csv"
+    pd.DataFrame(
+        {
+            "hdr_path": ["first.hdr", "second.hdr", "third.hdr"],
+            "hole_num": ["DDH1", "DDH1", "DDH2"],
+            "box_num": [1, 2, 1],
+        }
+    ).to_csv(csv_path, index=False)
+
+    hdr_paths, hole_nums, box_nums, mask_paths = read_input_csv(csv_path)
+
+    assert hdr_paths == ["first.hdr", "second.hdr", "third.hdr"]
+    assert hole_nums == ["DDH1", "DDH1", "DDH2"]
+    assert box_nums == [1, 2, 1]
+    assert mask_paths is None
+
+
+def test_open_mfdataset_sets_box_ids_provided_when_box_nums_given(monkeypatch):
+    def fake_trimmed_shape(file_paths):
+        return ImageShape(lines=1, bands=1, samples=1)
+
+    def fake_open_dataset(
+        hdr_path,
+        box_num,
+        hole_num,
+        mask_path,
+        mask_id,
+        start_depth,
+        end_depth,
+        box_ids_provided,
+    ):
+        _ = (hdr_path, mask_path, mask_id, start_depth, end_depth)
+        return xr.Dataset(
+            data_vars={
+                "reflectance": (
+                    ("box", "line", "sample", "wl"),
+                    np.zeros((1, 1, 1, 1), dtype=np.float32),
+                )
+            },
+            coords={
+                "box": [box_num],
+                "line": [0],
+                "sample": [0],
+                "wl": [1.0],
+                "hole": ("box", [hole_num]),
+            },
+            attrs={"box_ids_provided": box_ids_provided},
+        )
+
+    monkeypatch.setattr("refine.io._get_trimmed_shape", fake_trimmed_shape)
+    monkeypatch.setattr("refine.io.open_dataset", fake_open_dataset)
+
+    ds = open_mfdataset(
+        file_paths=["a.hdr", "b.hdr"],
+        hole_nums=[1, 1],
+        box_nums=[10, 11],
+    )
+
+    assert ds.attrs["box_ids_provided"] is True
+
+
+def test_open_mfdataset_sets_box_ids_provided_false_when_box_nums_default(monkeypatch):
+    def fake_trimmed_shape(file_paths):
+        return ImageShape(lines=1, bands=1, samples=1)
+
+    def fake_open_dataset(
+        hdr_path,
+        box_num,
+        hole_num,
+        mask_path,
+        mask_id,
+        start_depth,
+        end_depth,
+        box_ids_provided,
+    ):
+        _ = (hdr_path, mask_path, mask_id, start_depth, end_depth)
+        return xr.Dataset(
+            data_vars={
+                "reflectance": (
+                    ("box", "line", "sample", "wl"),
+                    np.zeros((1, 1, 1, 1), dtype=np.float32),
+                )
+            },
+            coords={
+                "box": [box_num],
+                "line": [0],
+                "sample": [0],
+                "wl": [1.0],
+                "hole": ("box", [hole_num]),
+            },
+            attrs={"box_ids_provided": box_ids_provided},
+        )
+
+    monkeypatch.setattr("refine.io._get_trimmed_shape", fake_trimmed_shape)
+    monkeypatch.setattr("refine.io.open_dataset", fake_open_dataset)
+
+    ds = open_mfdataset(
+        file_paths=["a.hdr", "b.hdr"],
+        hole_nums=[1, 1],
+    )
+
+    assert ds.attrs["box_ids_provided"] is False

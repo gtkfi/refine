@@ -173,6 +173,9 @@ def _label_core_slot(core_xcoord: NDArray[np.float64], threshold: int) -> NDArra
     Returns:
         NDArray[np.uint8]: Array of integer IDs that identify which slot core belongs to.
     """
+    if core_xcoord.size == 0:
+        return np.array([], dtype=np.uint8)
+
     order = np.argsort(core_xcoord)
     xsorted = core_xcoord[order]
 
@@ -197,6 +200,9 @@ def _detect_core_slot(mask: NDArray[np.bool_], threshold: int) -> NDArray[np.uin
     """
 
     segment_labels = np.array(label(mask))
+    if segment_labels.max() == 0:
+        return np.zeros_like(segment_labels, dtype=np.uint8)
+
     segment_props = regionprops_table(
         label_image=segment_labels, properties=("label", "centroid", "bbox")
     )

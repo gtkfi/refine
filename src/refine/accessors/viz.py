@@ -2,46 +2,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 from matplotlib.figure import Figure
-from numpy.typing import NDArray
 
-
-def compute_depth(da: xr.DataArray) -> NDArray[np.float64]:
-    """Processing logic for downhole plot.
-
-    Computes depth value to be used as x-coordinate in downhole plot.
-    If depth is not one of the DataArray coordinates, it is determined from the
-    DataArray attributes. If depth information is not available in either place,
-    ValueError is raised.
-
-    Args:
-        da (xr.DataArray): Contains data in flattened downhole form.
-
-    Raises:
-        ValueError: If depth information is not available.
-
-    Returns:
-        NDArray[np.float64]: x-coordinate values for the downhole plot.
-    """
-    hid = int(da.hole[0])
-
-    depth_available = True
-
-    if "depth" in da.coords:
-        xcoord = da.depth.values
-    else:
-        if "hole_depth" in da.attrs.keys():
-            if hid in da.attrs["hole_depths"].keys():
-                start_depth, end_depth = da.attrs["hole_depths"][hid]
-                xcoord = np.linspace(start_depth, end_depth, da.size)
-            else:
-                depth_available = False
-        else:
-            depth_available = False
-
-    if not depth_available:
-        raise ValueError("Depth information not available")
-
-    return xcoord
+from refine.accessors.downhole import compute_depth
+from refine.holes import hole_display_name
 
 
 @xr.register_dataarray_accessor("viz")
@@ -183,7 +146,7 @@ class VizBox:
         da = self._obj
         text = "source: " + str(da.fname.values) + " \n"
         if "hole" in da.coords:
-            text = text + "hole: " + str(da.hole.values) + " | "
+            text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
 
         text = text + "box: " + str(da.box.values) + " | "
         text = text + "feature: " + str(da.feature.values) + " | "
@@ -290,7 +253,7 @@ class VizBox:
 
         text = "source: " + str(da.fname.values) + " \n"
         if "hole" in da.coords:
-            text = text + "hole: " + str(da.hole.values) + " | "
+            text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
 
         text = text + "box: " + str(da.box.values)
 
@@ -335,7 +298,7 @@ class VizBox:
         if real_depths:
             xcoord = compute_depth(da)
 
-        title = "Hole: " + str(da.hole.values[0]) + "\n"
+        title = "Hole: " + hole_display_name(da.hole.values[0], da.attrs) + "\n"
         for coord in da.coords:
             if "pix" not in da.coords[coord].dims:
                 title = title + str(coord) + ": " + str(da[coord].values) + "\n"
