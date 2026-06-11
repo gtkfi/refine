@@ -100,7 +100,8 @@ for path in vnswir_paths:
 ```
 
 
-With multifile datasets it is possible to give two optional arguments `box_nums` and `hole_nums` to `open_mfdataset`. These are lists of integer id's where list lengths match to the length of `file_paths list`. Within the dataset each corebox will be then be identified with these integers.
+With multifile datasets it is possible to give two optional arguments `box_nums` and `hole_nums` to `open_mfdataset`. These are lists where list lengths match to the length of `file_paths list`. `box_nums` should contain integer corebox ids. `hole_nums` can contain integer drill hole ids or string aliases, such as `DDH1`.
+If string aliases are given, they are mapped to numeric ids in the dataset `hole` coordinate and the lookup dictionary is stored in dataset attributes as `hole_num_to_name`. Plots and downhole composite csv writeouts use this attribute to display the string hole names.
 If `box_nums` is not given, they will be generated automatically for the inputted filepaths. In this case the ordering of the input file paths in the list is important as downhole plots depend on the correct ordering. If `hole_nums` is not given then it is not possible to differientate coreboxes that are from the different drill holes. 
 
 ```{python}

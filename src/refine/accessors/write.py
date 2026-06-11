@@ -2,11 +2,167 @@ import warnings
 
 import dask.array as da
 import dask.dataframe as dd
+import numpy as np
 import rasterio
 import xarray as xr
 from rasterio.errors import NotGeoreferencedWarning
 
+from refine.accessors.downhole import ensure_real_depth_coord
+from refine.holes import hole_display_names
+
 warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
+
+
+def _compute_corebox_ids(hole_values, box_values):
+    """Derive per-hole sequential corebox ids from hole/box coordinates.
+
+    The function maps each unique ``(hole, box)`` pair to a corebox index that
+    starts at 1 for each hole and increases with ascending box values. Returned
+    ids are aligned to the original row order.
+
+    Args:
+        hole_values: Hole coordinate values aligned to rows.
+        box_values: Box coordinate values aligned to rows.
+
+    Raises:
+        ValueError: If hole and box arrays do not have matching shape.
+
+    Returns:
+        np.ndarray: Integer corebox ids aligned to input rows.
+    """
+    hole_arr = np.asarray(hole_values)
+    box_arr = np.asarray(box_values)
+
+    if hole_arr.shape != box_arr.shape:
+        raise ValueError("hole and box coordinates must have matching shapes")
+
+    if hole_arr.size == 0:
+        return np.empty(0, dtype=np.int64)
+
+    pairs = np.rec.fromarrays([hole_arr, box_arr], names="hole,box")
+    unique_pairs, inverse = np.unique(pairs, return_inverse=True)
+
+    corebox_unique = np.empty(unique_pairs.shape[0], dtype=np.int64)
+    holes_unique = unique_pairs["hole"]
+
+    start = 0
+    while start < holes_unique.size:
+        end = start + 1
+        while end < holes_unique.size and holes_unique[end] == holes_unique[start]:
+            end += 1
+        corebox_unique[start:end] = np.arange(1, end - start + 1, dtype=np.int64)
+        start = end
+
+    return corebox_unique[inverse]
+
+
+def _validate_downhole_feature_inputs(ds: xr.Dataset) -> None:
+    """Validate that a dataset contains required downhole export fields.
+
+    Args:
+        ds (xr.Dataset): Dataset to validate.
+
+    Raises:
+        ValueError: If required coordinates, dimensions, or data variables are missing.
+
+    Notes:
+        This validation is intentionally strict so export failures occur before
+        expensive Dask graph construction.
+    """
+    required_coords = {"feature", "absorption_metric", "hole", "box"}
+    required_dims = {"pix"}
+
+    missing_coords = sorted(required_coords - set(ds.coords))
+    missing_dims = sorted(required_dims - set(ds.dims))
+
+    if missing_coords or missing_dims:
+        missing_parts = []
+        if missing_coords:
+            missing_parts.append(f"coords={missing_coords}")
+        if missing_dims:
+            missing_parts.append(f"dims={missing_dims}")
+        missing = ", ".join(missing_parts)
+        raise ValueError(
+            "Saving downhole features as csv requires flattened downhole data with "
+            f"{missing}."
+        )
+
+    if "absorption" not in ds.data_vars:
+        raise ValueError("Saving downhole features as csv requires 'absorption' data variable")
+
+
+def _get_row_chunks(ds: xr.Dataset) -> tuple:
+    """Get row-wise chunking to align exported columns by ``pix``.
+
+    Args:
+        ds (xr.Dataset): Dataset with depth values on ``pix``.
+
+    Returns:
+        tuple: Chunk sizes for the row axis.
+
+    Notes:
+        Chunking is taken from ``depth`` so all exported columns share identical
+        partitioning by row.
+    """
+    depth_data = ds.depth.data
+    if hasattr(depth_data, "chunks"):
+        return depth_data.chunks[0]
+    return (ds.sizes["pix"],)
+
+
+def _resolve_corebox_values(ds: xr.Dataset) -> np.ndarray:
+    """Resolve corebox ids used in CSV output.
+
+    Uses user-provided box ids directly when ``box_ids_provided`` is set;
+    otherwise derives per-hole sequential corebox ids from hole and box
+    coordinates.
+
+    Args:
+        ds (xr.Dataset): Downhole dataset containing ``hole`` and ``box``.
+
+    Returns:
+        np.ndarray: Corebox ids aligned to ``pix`` rows.
+    """
+    box_values = ds.box.values
+    if ds.attrs.get("box_ids_provided", False):
+        return np.asarray(box_values, dtype=np.int64)
+
+    return _compute_corebox_ids(ds.hole.values, box_values)
+
+
+def _build_feature_matrix(ds: xr.Dataset) -> tuple[da.Array, list[str]]:
+    """Build feature value matrix and matching output column names.
+
+    Args:
+        ds (xr.Dataset): Dataset containing absorption features.
+
+    Returns:
+        tuple[da.Array, list[str]]: Matrix of feature values (rows aligned to
+            ``pix``) and corresponding CSV column names.
+
+    Notes:
+        For two absorption metrics, feature columns are concatenated in metric
+        order to keep column naming deterministic.
+    """
+    metric_names = ds.absorption_metric.values
+    feature_names = ds.feature.values
+    colnames: list[str] = []
+
+    if ds.absorption_metric.size == 2:
+        arr0 = ds.isel(absorption_metric=0).absorption.data
+        arr1 = ds.isel(absorption_metric=1).absorption.data
+        arr = da.hstack([arr0.T, arr1.T])
+        colnames += [str(f) + "_" + str(metric_names[0]) for f in feature_names]
+        colnames += [str(f) + "_" + str(metric_names[1]) for f in feature_names]
+        return arr, colnames
+
+    metric_name = metric_names[0] if ds.absorption_metric.size == 1 else metric_names
+    if "absorption_metric" in ds.absorption.dims:
+        arr = ds.isel(absorption_metric=0).absorption.data.T
+    else:
+        arr = ds.absorption.data.T
+    colnames += [str(f) + "_" + str(metric_name) for f in feature_names]
+    return arr, colnames
 
 
 @xr.register_dataset_accessor("write")
@@ -15,50 +171,55 @@ class WriteDataset:
         self._obj = ds
 
     def downhole_features(self, filepath: str) -> None:
-        """Saves downhole features as csv file.
+        """Write flattened downhole absorption features to a single CSV file.
+
+        The output contains ``hole``, ``corebox``, ``depth`` and feature columns.
+        Hole labels are rendered using alias mapping when ``hole_num_to_name``
+        exists in dataset attributes.
 
         Args:
-            filepath (str): Filepath were downhole features are saved
+            filepath (str): Output filepath for the CSV file.
 
         Raises:
-            ValueError: Downhole features cannot be saved if coordinates are missing.
+            ValueError: If required flattened downhole fields are missing.
+            ValueError: If real depth values cannot be resolved from coordinates
+                or ``hole_depths`` attributes.
         """
         ds = self._obj
 
-        required = {"absorption_metric", "feature", "depth"}
-        coords = set(ds.coords)
-        if coords.intersection(required) != required:
+        _validate_downhole_feature_inputs(ds)
+
+        try:
+            ds = ensure_real_depth_coord(ds)
+        except ValueError as err:
             raise ValueError(
-                f"Saving downhole features as csv requires: {required}, got {tuple(ds.dims)}."
-            )
+                "Saving downhole features as csv requires real depth information. "
+                f"{err}"
+            ) from err
 
-        row_chunks = ds.depth.data.chunks[0]
+        row_chunks = _get_row_chunks(ds)
+        depth_data = ds.depth.data
+        hole_values_raw = ds.hole.values
+        corebox_values = _resolve_corebox_values(ds)
 
-        hole_arr = da.from_array(ds.hole.values, chunks=row_chunks)
-        box_arr = da.from_array(ds.box.values, chunks=row_chunks)
-        depth_arr = da.asarray(ds.depth.data, chunks=row_chunks)
-        colnames = ["hole", "box", "depth"]
-        metric_names = ds.absorption_metric.values
-        feature_names = ds.feature.values
+        corebox_arr = da.asarray(corebox_values, chunks=row_chunks)
+        depth_arr = da.asarray(depth_data, chunks=row_chunks)
+        arr, feature_colnames = _build_feature_matrix(ds)
+        colnames = ["corebox", "depth", *feature_colnames]
 
-        if ds.absorption_metric.size == 2:
-            arr0 = ds.isel(absorption_metric=0).absorption.data
-            arr1 = ds.isel(absorption_metric=1).absorption.data
-            arr = da.hstack([arr0.T, arr1.T])
-            colnames += [str(f) + "_" + str(metric_names[0]) for f in feature_names]
-            colnames += [str(f) + "_" + str(metric_names[1]) for f in feature_names]
-
-        else:
-            arr = ds.absorption.data.T
-            colnames += [str(f) + "_" + str(metric_names) for f in feature_names]
-
-        matrix = da.hstack(
-            [hole_arr[:, None], box_arr[:, None], depth_arr[:, None], arr]
-        )
+        matrix = da.hstack([corebox_arr[:, None], depth_arr[:, None], arr])
 
         df = dd.from_dask_array(matrix, columns=colnames)
-        df["hole"] = df["hole"].astype("int64")
-        df["box"] = df["box"].astype("int64")
+        df["corebox"] = df["corebox"].astype("int64")
+
+        hole_values = hole_values_raw
+        if ds.attrs.get("hole_num_to_name"):
+            hole_values = hole_display_names(hole_values, ds.attrs)
+        hole_arr = da.asarray(hole_values, chunks=row_chunks)
+        hole_df = dd.from_dask_array(hole_arr[:, None], columns=["hole"])
+        df = dd.concat([hole_df, df], axis=1)
+        if not ds.attrs.get("hole_num_to_name"):
+            df["hole"] = df["hole"].astype("int64")
 
         df.to_csv(filepath, single_file=True, index=False)
 

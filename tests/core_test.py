@@ -1,13 +1,14 @@
 import math
+
 import numpy as np
 import pytest
 
 from refine.accessors.core import (
-    _compute_horizontal_distance,
-    _label_core_slot,
-    _detect_core_slot,
     _compute_depth_mask_px,
     _compute_depth_mask_real,
+    _compute_horizontal_distance,
+    _detect_core_slot,
+    _label_core_slot,
 )
 
 
@@ -111,6 +112,15 @@ def test_detect_core_slot_identifies_core_slots(mask, threshold, expected_n_core
 
     assert result[0, :].sum() == 0
     assert len(np.unique_values(result)) == expected_n_cores + 1
+
+
+def test_detect_core_slot_with_empty_mask_returns_zero_mask():
+    empty_mask = np.zeros((10, 10), dtype=bool)
+
+    result = _detect_core_slot(empty_mask, threshold=3)
+
+    assert result.shape == empty_mask.shape
+    assert np.all(result == 0)
 
 
 def test_compute_depth_mask_px_values_grow_with_depth(dummy_mask):

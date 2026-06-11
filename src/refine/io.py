@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import NamedTuple, Tuple
+from typing import NamedTuple, Sequence, Tuple, cast
 
 import dask.array as da
 import numpy as np
@@ -23,6 +23,8 @@ ENVI_DTYPE_MAP = {
     "15": "u8",
 }
 
+_BOX_NUM_SENTINEL = object()
+
 
 class ImageShape(NamedTuple):
     """Image dimensions in ENVI order
@@ -36,6 +38,163 @@ class ImageShape(NamedTuple):
     lines: int
     bands: int
     samples: int
+
+
+class HoleAliases(NamedTuple):
+    """Container for normalized hole identifiers and alias conversion maps.
+
+    This structure is produced by hole-id normalization logic and is used to
+    keep dataset coordinates numeric while preserving optional string aliases.
+
+    Attributes:
+        hole_nums (list[int | None]): Hole identifiers aligned with input order,
+            converted to numeric IDs. Entries are ``None`` when hole ids were
+            intentionally omitted for all rows.
+        num_to_name (dict[int, str]): Reverse mapping for display/export paths,
+            allowing numeric IDs to be rendered back to their alias names.
+    """
+
+    hole_nums: list[int | None]
+    num_to_name: dict[int, str]
+
+
+def _is_missing(value: object) -> bool:
+    """Classify whether a candidate hole-id value is missing.
+
+    This helper centralizes missing-value semantics used by hole-id validation.
+    A value is considered missing when it carries no usable identifier content.
+
+    Missing values include:
+        - ``None``
+        - ``pd.NA``
+        - ``NaN`` floats
+        - empty or whitespace-only strings
+
+    Args:
+        value (object): Candidate hole-id value from user input or parsed tables.
+
+    Returns:
+        bool: ``True`` when value is missing according to the rules above,
+              otherwise ``False``.
+    """
+    if value is None or value is pd.NA:
+        return True
+    if isinstance(value, float) and np.isnan(value):
+        return True
+    if isinstance(value, str) and value.strip() == "":
+        return True
+    return False
+
+
+def _normalize_hole_aliases(
+    hole_nums: Sequence[object],
+) -> HoleAliases:
+    """Normalize hole identifiers and build alias lookup metadata.
+
+    This helper validates hole-id inputs and converts accepted values into a
+    numeric representation that can be stored in dataset coordinates. String
+    aliases are mapped to generated integer IDs while preserving a reverse
+    lookup dictionary for display/export use.
+
+    Validation rules:
+        - all hole ids may be omitted (all values missing)
+        - if any value is provided, all values must be provided
+        - provided values must be homogeneous: all numeric-like or all strings
+
+    Args:
+        hole_nums (Sequence[object]): Hole-id values from user input.
+
+    Raises:
+        TypeError: If values are partially missing, mixed by type family, or
+            contain unsupported non-missing types.
+
+    Returns:
+        HoleAliases: Normalized hole IDs and reverse alias mapping.
+    """
+    non_missing_types: set[str] = set()
+
+    for hole_num in hole_nums:
+        if _is_missing(hole_num):
+            continue
+        if isinstance(hole_num, str):
+            non_missing_types.add("string")
+            continue
+        if isinstance(hole_num, (int, np.integer)):
+            non_missing_types.add("numeric")
+            continue
+        if isinstance(hole_num, float) and hole_num.is_integer():
+            non_missing_types.add("numeric")
+            continue
+        raise TypeError("hole_num values must be integers or strings")
+
+    has_missing = any(_is_missing(hole_num) for hole_num in hole_nums)
+    has_non_missing = bool(non_missing_types)
+
+    if has_non_missing and has_missing:
+        raise TypeError(
+            "hole_num values must be fully specified when provided; "
+            "partial missing values are not allowed"
+        )
+
+    if len(non_missing_types) > 1:
+        raise TypeError(
+            "hole_num values must be homogeneous; use either all numeric IDs "
+            "or all string aliases"
+        )
+
+    num_to_name: dict[int, str] = {}
+    alias_to_num: dict[str, int] = {}
+    normalized: list[int | None] = []
+    next_num = 1
+
+    if not has_non_missing:
+        return HoleAliases(
+            hole_nums=[None] * len(hole_nums),
+            num_to_name=num_to_name,
+        )
+
+    for hole_num in hole_nums:
+        if isinstance(hole_num, str):
+            hole_name = hole_num.strip()
+            if hole_name not in alias_to_num:
+                while next_num in num_to_name:
+                    next_num += 1
+                num_to_name[next_num] = hole_name
+                alias_to_num[hole_name] = next_num
+                next_num += 1
+            normalized.append(alias_to_num[hole_name])
+            continue
+
+        if isinstance(hole_num, (int, np.integer)):
+            normalized.append(int(hole_num))
+            continue
+
+        if isinstance(hole_num, float) and hole_num.is_integer():
+            normalized.append(int(hole_num))
+            continue
+
+        raise TypeError("hole_num values must be integers or strings")
+
+    return HoleAliases(
+        hole_nums=normalized,
+        num_to_name=num_to_name,
+    )
+
+
+def _assign_hole_alias_attrs(ds: xr.Dataset, aliases: HoleAliases) -> xr.Dataset:
+    """Attach hole alias lookup attributes to a dataset.
+
+    Args:
+        ds (xr.Dataset): Dataset to annotate.
+        aliases (HoleAliases): Normalized hole alias information.
+
+    Returns:
+        xr.Dataset: Dataset with alias lookup attrs when aliases are present.
+    """
+    if aliases.num_to_name:
+        ds.attrs["hole_num_to_name"] = aliases.num_to_name
+
+    return ds
 
 
 def _parse_bracets(row: str) -> list[str]:
@@ -457,19 +616,20 @@ def read_input_csv(csv_path: str | Path, sep: str = ",") -> Tuple:
 
 def open_dataset(
     hdr_path: str | Path,
-    box_num: int = 1,
-    hole_num: int | None = None,
+    box_num: int | object = _BOX_NUM_SENTINEL,
+    hole_num: int | str | None = None,
     mask_path: str | Path | None = None,
     mask_id: int | None = None,
     start_depth: float | None = None,
     end_depth: float | None = None,
+    box_ids_provided: bool | None = None,
 ) -> xr.Dataset:
     """Opens single corebox as xarray dataset.
 
     Args:
         hdr_path (str | Path): Path to the hdr file
         box_num (int, optional): Integer id for the corebox. Defaults to 0.
-        hole_num (int | None, optional): Integer id for the drill hole. Defaults to None.
+        hole_num (int | str | None, optional): Integer id or string alias for the drill hole. Defaults to None.
         mask_path (str | Path | None, optional): Path to the mask file. Defaults to None.
         mask_id (int | None, optional): Integer value used for masking. Defaults to None.
                                         If mask_path is None and mask_id is provided, will search for
@@ -482,6 +642,11 @@ def open_dataset(
     """
     if start_depth is not None and end_depth is not None:
         _check_depth((start_depth, end_depth))
+
+    if box_ids_provided is None:
+        box_ids_provided = box_num is not _BOX_NUM_SENTINEL
+
+    box_num = 1 if box_num is _BOX_NUM_SENTINEL else int(box_num)
 
     hdr_path = Path(hdr_path)
     fname = hdr_path.stem
@@ -514,22 +679,35 @@ def open_dataset(
                 f"You provided mask_id={mask_id}, so the mask file is required."
             ) from err
 
+        expected_shape = (img_shape.lines, img_shape.samples)
+        actual_shape = mask.shape[:2]
+        if actual_shape != expected_shape:
+            raise ValueError(
+                "Mask dimensions do not match image dimensions for "
+                f"hdr_path={hdr_path} and mask_path={mask_path}: "
+                f"expected (lines, samples)={expected_shape}, got {actual_shape}."
+            )
+
         mask = mask == mask_id
 
     else:
         mask = None
+
+    aliases = _normalize_hole_aliases([hole_num])
 
     ds = _assemble_dataset(
         img_dask=img_dask,
         img_shape=img_shape,
         wavelengths=wavelengths,
         box_num=box_num,
-        hole_num=hole_num,
+        hole_num=aliases.hole_nums[0],
         fname=fname,
         img_mask=mask,
         start_depth=start_depth,
         end_depth=end_depth,
     )
+    ds = _assign_hole_alias_attrs(ds, aliases)
+    ds.attrs["box_ids_provided"] = bool(box_ids_provided)
 
     return ds
 
@@ -537,7 +715,7 @@ def open_dataset(
 def open_mfdataset(
     file_paths: list[str | Path] | None = None,
     box_nums: list[int] | list[None] | None = None,
-    hole_nums: list[int] | list[None] | None = None,
+    hole_nums: list[int | str] | list[None] | None = None,
     mask_id: int | None = None,
     mask_paths: list[str | Path] | list[None] | None = None,
     box_start_depths: list[float] | list[None] | None = None,
@@ -547,12 +725,13 @@ def open_mfdataset(
     """Open multiple coreboxes as xarray dataset.
 
     Opens xarray dataset that is composed from multiple hyperspectral corebox images.
-    Integer IDs can be given to identify each corebox uniquely (e.g., hole=10, box=3).
+    Integer IDs or string aliases can be given to identify each corebox uniquely
+    (e.g., hole=10 or hole="DDH1", box=3).
 
     Args:
         file_paths (list[str | Path] | None, optional): List of filepaths to ENVI .hdr files. Defaults to None.
         box_nums (list[int] | list[None] | None, optional): List of corresponding corebox ids. Defaults to None.
-        hole_nums (list[int] | list[None] | None, optional): List of corresponding hole ids. Defaults to None.
+        hole_nums (list[int | str] | list[None] | None, optional): List of corresponding hole ids or aliases. Defaults to None.
         mask_id (int | None, optional): Integer value that is selected for masking. Defaults to None.
         mask_paths (list[str | Path] | list[None] | None, optional): List of corresponding mask paths. Defaults to None.
         box_start_depths (list[float] | list[None] | None, optional): List of corresponding start depths for each corebox. Defaults to None.
@@ -572,7 +751,10 @@ def open_mfdataset(
     crop_size = _get_trimmed_shape(file_paths=file_paths)
 
     none_list = [None] * len(file_paths)
-    hole_nums = none_list if hole_nums is None else hole_nums
+    raw_hole_nums = none_list if hole_nums is None else list(hole_nums)
+    aliases = _normalize_hole_aliases(raw_hole_nums)
+    normalized_hole_nums = aliases.hole_nums
+    box_ids_provided = box_nums is not None
     box_nums = list(range(1, len(file_paths) + 1)) if box_nums is None else box_nums
     mask_paths = none_list if mask_paths is None else mask_paths
     start_depths = none_list if box_start_depths is None else box_start_depths
@@ -582,7 +764,7 @@ def open_mfdataset(
     for file, box_num, hole_num, mask_path, start_depth, end_depth in zip(
         file_paths,
         box_nums,
-        hole_nums,
+        normalized_hole_nums,
         mask_paths,
         start_depths,
         end_depths,
@@ -596,19 +778,22 @@ def open_mfdataset(
             mask_path=mask_path,
             start_depth=start_depth,
             end_depth=end_depth,
+            box_ids_provided=box_ids_provided,
         )
         trimmed_ds = corebox_ds.isel(
             line=slice(0, crop_size.lines), sample=slice(0, crop_size.samples)
         )
         datasets.append(trimmed_ds)
 
-    ds = xr.concat(datasets, dim="box")
+    ds = cast(xr.Dataset, xr.concat(datasets, dim="box"))
+    ds = _assign_hole_alias_attrs(ds, aliases)
+    ds.attrs["box_ids_provided"] = bool(box_ids_provided)
 
     if hole_depths is not None:
-        if hole_nums is None or hole_nums is none_list:
+        if normalized_hole_nums == none_list:
             raise AttributeError("hole_num needs to be given with hole_depths")
         else:
-            hnums = list(dict.fromkeys(hole_nums))
+            hnums = list(dict.fromkeys(normalized_hole_nums))
             hole_depth_dict = dict(zip(hnums, hole_depths, strict=True))
             ds.attrs["hole_depths"] = hole_depth_dict
 
