@@ -288,6 +288,66 @@ def test_open_mfdataset_sets_box_ids_provided_false_when_box_nums_default(monkey
     assert ds.attrs["box_ids_provided"] is False
 
 
+def test_open_mfdataset_fills_missing_roi_with_zero_and_keeps_uint8(monkeypatch):
+    def fake_trimmed_shape(file_paths):
+        return ImageShape(lines=2, bands=1, samples=2)
+
+    def fake_open_dataset(
+        hdr_path,
+        box_num,
+        hole_num,
+        mask_path,
+        roi_path,
+        mask_id,
+        start_depth,
+        end_depth,
+        box_ids_provided,
+    ):
+        _ = (
+            hdr_path,
+            hole_num,
+            mask_path,
+            mask_id,
+            start_depth,
+            end_depth,
+            box_ids_provided,
+        )
+
+        reflectance = np.zeros((1, 2, 2, 1), dtype=np.float32)
+        ds = xr.Dataset(
+            data_vars={
+                "reflectance": (("box", "line", "sample", "wl"), reflectance),
+            },
+            coords={
+                "box": [box_num],
+                "line": [0, 1],
+                "sample": [0, 1],
+                "wl": [1.0],
+            },
+        )
+
+        if roi_path is not None:
+            roi = np.array([[0, 1], [2, 0]], dtype=np.uint8)
+            ds["roi"] = (("box", "line", "sample"), roi[np.newaxis, ...])
+
+        return ds
+
+    monkeypatch.setattr("refine.io._get_trimmed_shape", fake_trimmed_shape)
+    monkeypatch.setattr("refine.io.open_dataset", fake_open_dataset)
+
+    ds = open_mfdataset(
+        file_paths=["a.hdr", "b.hdr"],
+        box_nums=[1, 2],
+        hole_nums=[1, 1],
+        roi_paths=["a_roi.hdr", None],
+    )
+
+    assert "roi" in ds
+    assert ds["roi"].dtype == np.uint8
+    np.testing.assert_array_equal(ds["roi"].isel(box=0).values, np.array([[0, 1], [2, 0]], dtype=np.uint8))
+    np.testing.assert_array_equal(ds["roi"].isel(box=1).values, np.zeros((2, 2), dtype=np.uint8))
+
+
 def test_read_roi_preserves_png_class_values(tmp_path):
     roi = np.array([[0, 1, 2], [3, 0, 255]], dtype=np.uint8)
     roi_path = tmp_path / "roi.png"

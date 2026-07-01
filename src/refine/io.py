@@ -86,6 +86,24 @@ def _is_missing(value: object) -> bool:
     return False
 
 
+def _normalize_optional_path(path: object) -> str | None:
+    """Normalize optional path values from function args or CSV cells.
+
+    Accepts None-like and blank values and converts them to None, otherwise
+    returns a trimmed path string.
+    """
+    if path is None or path is pd.NA:
+        return None
+    if isinstance(path, float) and np.isnan(path):
+        return None
+
+    path_str = str(path).strip()
+    if path_str == "":
+        return None
+
+    return path_str
+
+
 def _normalize_hole_aliases(
     hole_nums: Sequence[object],
 ) -> HoleAliases:
@@ -909,6 +927,8 @@ def open_mfdataset(
         datasets.append(trimmed_ds)
 
     ds = cast(xr.Dataset, xr.concat(datasets, dim="box"))
+    if "roi" in ds:
+        ds["roi"] = ds["roi"].fillna(0).astype(np.uint8)
     ds = _assign_hole_alias_attrs(ds, aliases)
     ds.attrs["box_ids_provided"] = bool(box_ids_provided)
 
