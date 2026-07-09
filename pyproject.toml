@@ -54,7 +54,8 @@ dependencies = [
   "distributed>=2026.1.2",
   "matplotlib>=3.10.8",
   "zarr>=3.1.5",
-  "rasterio==1.4.4"
+  "rasterio==1.4.4",
+  "scikit-learn>=1.5.0"
 ]
 
 [tool.hatch.envs.dev]
@@ -72,7 +73,8 @@ dependencies = [
   "distributed>=2026.1.2",
   "matplotlib>=3.10.8",
   "zarr>=3.1.5",
-  "rasterio==1.4.4"
+  "rasterio==1.4.4",
+  "scikit-learn>=1.5.0"
 ]
 
 [tool.hatch.envs.test]
@@ -87,6 +89,7 @@ dependencies = [
   "pytest",
   "pytest-cov",
   "rasterio==1.4.4",
+  "scikit-learn>=1.5.0",
   "scikit-image>=0.25.2",
   "xarray>=2024.6.0",
 ]

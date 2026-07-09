@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 from dask.array.core import Array
+from PIL import Image
 
 from refine.io import (
     ImageShape,
@@ -16,6 +17,8 @@ from refine.io import (
     _parse_shape,
     _read_hdr,
     _read_img,
+    _read_roi,
+    _read_roi_metadata,
     open_mfdataset,
     read_input_csv,
 )
@@ -187,12 +190,13 @@ def test_read_input_csv_keeps_hole_aliases(tmp_path):
         }
     ).to_csv(csv_path, index=False)
 
-    hdr_paths, hole_nums, box_nums, mask_paths = read_input_csv(csv_path)
+    hdr_paths, hole_nums, box_nums, mask_paths, roi_paths = read_input_csv(csv_path)
 
     assert hdr_paths == ["first.hdr", "second.hdr", "third.hdr"]
     assert hole_nums == ["DDH1", "DDH1", "DDH2"]
     assert box_nums == [1, 2, 1]
     assert mask_paths is None
+    assert roi_paths is None
 
 
 def test_open_mfdataset_sets_box_ids_provided_when_box_nums_given(monkeypatch):
@@ -204,12 +208,13 @@ def test_open_mfdataset_sets_box_ids_provided_when_box_nums_given(monkeypatch):
         box_num,
         hole_num,
         mask_path,
+        roi_path,
         mask_id,
         start_depth,
         end_depth,
         box_ids_provided,
     ):
-        _ = (hdr_path, mask_path, mask_id, start_depth, end_depth)
+        _ = (hdr_path, mask_path, roi_path, mask_id, start_depth, end_depth)
         return xr.Dataset(
             data_vars={
                 "reflectance": (
@@ -248,12 +253,13 @@ def test_open_mfdataset_sets_box_ids_provided_false_when_box_nums_default(monkey
         box_num,
         hole_num,
         mask_path,
+        roi_path,
         mask_id,
         start_depth,
         end_depth,
         box_ids_provided,
     ):
-        _ = (hdr_path, mask_path, mask_id, start_depth, end_depth)
+        _ = (hdr_path, mask_path, roi_path, mask_id, start_depth, end_depth)
         return xr.Dataset(
             data_vars={
                 "reflectance": (
@@ -280,3 +286,139 @@ def test_open_mfdataset_sets_box_ids_provided_false_when_box_nums_default(monkey
     )
 
     assert ds.attrs["box_ids_provided"] is False
+
+
+def test_open_mfdataset_fills_missing_roi_with_zero_and_keeps_uint8(monkeypatch):
+    def fake_trimmed_shape(file_paths):
+        return ImageShape(lines=2, bands=1, samples=2)
+
+    def fake_open_dataset(
+        hdr_path,
+        box_num,
+        hole_num,
+        mask_path,
+        roi_path,
+        mask_id,
+        start_depth,
+        end_depth,
+        box_ids_provided,
+    ):
+        _ = (
+            hdr_path,
+            hole_num,
+            mask_path,
+            mask_id,
+            start_depth,
+            end_depth,
+            box_ids_provided,
+        )
+
+        reflectance = np.zeros((1, 2, 2, 1), dtype=np.float32)
+        ds = xr.Dataset(
+            data_vars={
+                "reflectance": (("box", "line", "sample", "wl"), reflectance),
+            },
+            coords={
+                "box": [box_num],
+                "line": [0, 1],
+                "sample": [0, 1],
+                "wl": [1.0],
+            },
+        )
+
+        if roi_path is not None:
+            roi = np.array([[0, 1], [2, 0]], dtype=np.uint8)
+            ds["roi"] = (("box", "line", "sample"), roi[np.newaxis, ...])
+
+        return ds
+
+    monkeypatch.setattr("refine.io._get_trimmed_shape", fake_trimmed_shape)
+    monkeypatch.setattr("refine.io.open_dataset", fake_open_dataset)
+
+    ds = open_mfdataset(
+        file_paths=["a.hdr", "b.hdr"],
+        box_nums=[1, 2],
+        hole_nums=[1, 1],
+        roi_paths=["a_roi.hdr", None],
+    )
+
+    assert "roi" in ds
+    assert ds["roi"].dtype == np.uint8
+    np.testing.assert_array_equal(ds["roi"].isel(box=0).values, np.array([[0, 1], [2, 0]], dtype=np.uint8))
+    np.testing.assert_array_equal(ds["roi"].isel(box=1).values, np.zeros((2, 2), dtype=np.uint8))
+
+
+def test_read_roi_preserves_png_class_values(tmp_path):
+    roi = np.array([[0, 1, 2], [3, 0, 255]], dtype=np.uint8)
+    roi_path = tmp_path / "roi.png"
+    Image.fromarray(roi).save(roi_path)
+
+    result = _read_roi(roi_path, ImageShape(lines=2, bands=1, samples=3))
+
+    assert result.dtype == np.uint8
+    np.testing.assert_array_equal(result, roi)
+
+
+def test_read_roi_with_wrong_shape_raises_error(tmp_path):
+    roi = np.zeros((2, 3), dtype=np.uint8)
+    roi_path = tmp_path / "roi.png"
+    Image.fromarray(roi).save(roi_path)
+
+    with pytest.raises(ValueError):
+        _read_roi(roi_path, ImageShape(lines=3, bands=1, samples=2))
+
+
+def test_read_roi_reads_envi_classification_values(tmp_path):
+    roi = np.array([[[0, 1, 2]], [[3, 0, 255]]], dtype=np.uint8)
+    roi_hdr_path = tmp_path / "roi.hdr"
+    roi_img_path = tmp_path / "roi.img"
+    roi.tofile(roi_img_path)
+    roi_hdr_path.write_text(
+        "\n".join(
+            [
+                "ENVI",
+                "samples = 3",
+                "lines = 2",
+                "bands = 1",
+                "data type = 1",
+                "interleave = bsq",
+                "file type = ENVI Classification",
+                "header offset = 0",
+                "byte order = 0",
+                "classes = 3",
+                "class names = {",
+                " Unclassified, ROI #2, ROI #1}",
+            ]
+        )
+    )
+
+    result = _read_roi(roi_hdr_path, ImageShape(lines=2, bands=10, samples=3))
+
+    assert result.dtype == np.uint8
+    np.testing.assert_array_equal(result, roi[:, 0, :])
+
+
+def test_read_roi_metadata_reads_envi_class_names(tmp_path):
+    roi_hdr_path = tmp_path / "roi.hdr"
+    roi_hdr_path.write_text(
+        "\n".join(
+            [
+                "ENVI",
+                "samples = 3",
+                "lines = 2",
+                "bands = 1",
+                "data type = 1",
+                "interleave = bsq",
+                "file type = ENVI Classification",
+                "header offset = 0",
+                "byte order = 0",
+                "classes = 3",
+                "class names = {",
+                " Unclassified, ROI #2, ROI #1}",
+            ]
+        )
+    )
+
+    roi_classes = _read_roi_metadata(roi_hdr_path)
+
+    assert roi_classes == {"0": "Unclassified", "1": "ROI #2", "2": "ROI #1"}
