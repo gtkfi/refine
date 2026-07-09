@@ -63,6 +63,20 @@ def test_fit_classifier_requires_estimator() -> None:
         ds.ml.fit_classifier(estimator=None)
 
 
+def test_fit_classifier_rejects_non_hgb_estimator() -> None:
+    ds = make_dataset()
+
+    class DummyEstimator:
+        def fit(self, X: np.ndarray, y: np.ndarray) -> "DummyEstimator":
+            return self
+
+        def predict(self, X: np.ndarray) -> np.ndarray:
+            return np.zeros(X.shape[0], dtype=np.uint8)
+
+    with pytest.raises(ValueError, match="Only HGBDAClassifier is supported"):
+        ds.ml.fit_classifier(estimator=DummyEstimator())  # type: ignore[arg-type]
+
+
 def test_fit_and_predict_support_hgb_classifier() -> None:
     ds = make_dataset()
 
@@ -185,6 +199,18 @@ def test_hgb_exported_parameters_available_after_fit() -> None:
     assert baseline.shape == classes.shape
 
 
+def test_hgb_exported_parameter_dataarrays_are_cached() -> None:
+    ds = make_dataset()
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb)
+
+    first = hgb.exported_parameter_dataarrays()
+    second = hgb.exported_parameter_dataarrays()
+
+    assert first is second
+
+
 def test_fit_and_predict_with_scalar_and_sobel_features() -> None:
     ds = make_dataset()
 
@@ -202,6 +228,45 @@ def test_fit_and_predict_with_scalar_and_sobel_features() -> None:
     assert "class_prediction_hgb_extra" in result
     predicted = result["class_prediction_hgb_extra"].values
     assert predicted.shape == ds["roi"].shape
+
+
+def test_feature_tensors_scalar_coord_matches_selected_features() -> None:
+    ds = make_dataset()
+    features = ("spectral", "mean_reflectance", "sobel_h")
+    tensors = ds.ml._feature_builder.build_feature_tensors(ds["reflectance"], features)
+
+    assert tuple(tensors.scalar_features.coords["scalar_feature"].values.tolist()) == (
+        "mean_reflectance",
+        "sobel_h",
+    )
+
+
+def test_spectral_only_tensors_have_zero_scalar_features_and_predict() -> None:
+    ds = make_dataset()
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb, features=("spectral",))
+
+    tensors = ds.ml._feature_builder.build_feature_tensors(ds["reflectance"], ("spectral",))
+    assert int(tensors.scalar_features.sizes["scalar_feature"]) == 0
+
+    result = ds.ml.predict_class(
+        estimator=hgb,
+        output_name="class_prediction_hgb_spectral_only",
+        features=("spectral",),
+    )
+    predicted = result["class_prediction_hgb_spectral_only"].values
+    assert predicted.shape == ds["roi"].shape
+
+
+def test_feature_matrix_for_fit_matches_flattened_tensors() -> None:
+    ds = make_dataset()
+    features = ("spectral", "mean_reflectance", "sobel_h")
+    tensors = ds.ml._feature_builder.build_feature_tensors(ds["reflectance"], features)
+
+    matrix_from_fit = ds.ml._training.feature_matrix_for_fit(ds["reflectance"], features)
+    matrix_from_tensors = ds.ml._training.flatten_feature_tensors(tensors)
+
+    np.testing.assert_allclose(matrix_from_fit, matrix_from_tensors)
 
 
 def test_fit_and_predict_with_new_spatial_features() -> None:
