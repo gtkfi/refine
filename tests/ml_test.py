@@ -1,45 +1,23 @@
 import numpy as np
 import pytest
 import xarray as xr
+from dask.array import Array
 
 import refine
 
 
-class ThresholdClassifier:
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "ThresholdClassifier":
-        self.threshold = float(X[:, 0].mean())
-        self.low_class = int(y[X[:, 0].argmin()])
-        self.high_class = int(y[X[:, 0].argmax()])
-        return self
-
-    def predict(self, X: np.ndarray) -> np.ndarray:
-        return np.where(X[:, 0] < self.threshold, self.low_class, self.high_class)
-
-
-class ShapeRecordingClassifier:
-    def __init__(self) -> None:
-        self.fit_shape: tuple[int, int] | None = None
-        self.predict_shape: tuple[int, int] | None = None
-        self.majority_class: int = 0
-
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "ShapeRecordingClassifier":
-        self.fit_shape = X.shape
-        values, counts = np.unique(y, return_counts=True)
-        self.majority_class = int(values[np.argmax(counts)])
-        return self
-
-    def predict(self, X: np.ndarray) -> np.ndarray:
-        self.predict_shape = X.shape
-        return np.full(X.shape[0], self.majority_class, dtype=np.int32)
-
-
 def make_dataset() -> xr.Dataset:
     reflectance = np.array(
-        [[[[0.1, 0.2], [0.2, 0.3], [0.9, 1.0]], [[0.8, 0.9], [0.0, 0.1], [0.7, 0.8]]]],
+        [
+            [
+                [[0.10, 0.20], [0.20, 0.30], [0.90, 1.00], [0.80, 0.90]],
+                [[0.12, 0.22], [0.18, 0.28], [0.88, 0.98], [0.82, 0.92]],
+            ]
+        ],
         dtype=np.float32,
     )
-    roi = np.array([[[1, 1, 2], [2, 0, 2]]], dtype=np.uint8)
-    mask = np.zeros((1, 2, 3), dtype=bool)
+    roi = np.array([[[1, 1, 2, 2], [1, 1, 2, 2]]], dtype=np.uint8)
+    mask = np.ones((1, 2, 4), dtype=bool)
 
     return xr.Dataset(
         data_vars={
@@ -50,7 +28,7 @@ def make_dataset() -> xr.Dataset:
         coords={
             "box": [1],
             "line": [0, 1],
-            "sample": [0, 1, 2],
+            "sample": [0, 1, 2, 3],
             "wl": [500.0, 600.0],
         },
     )
@@ -58,139 +36,10 @@ def make_dataset() -> xr.Dataset:
 
 def test_ml_accessor_is_registered() -> None:
     ds = make_dataset()
-
     assert isinstance(ds.ml, refine.MachineLearning)
 
 
-def test_fit_classifier_stores_model_and_predict_class_uses_it() -> None:
-    ds = make_dataset()
-
-    classifier = ds.ml.fit_classifier(estimator=ThresholdClassifier())
-    result = ds.ml.predict_class()
-
-    assert isinstance(classifier, ThresholdClassifier)
-    assert "class_prediction" in result
-    assert result["class_prediction"].dims == ("box", "line", "sample")
-    assert set(np.unique(result["class_prediction"].values)) <= {1, 2}
-
-
-def test_fit_classifier_does_not_use_mask_by_default() -> None:
-    ds = make_dataset()
-
-    classifier = ds.ml.fit_classifier(estimator=ThresholdClassifier())
-
-    assert isinstance(classifier, ThresholdClassifier)
-
-
-def test_fit_classifier_can_use_mask_when_requested() -> None:
-    ds = make_dataset()
-
-    try:
-        ds.ml.fit_classifier(estimator=ThresholdClassifier(), use_mask=True)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Expected ValueError when mask removes all ROI pixels.")
-
-
-def test_fit_and_predict_support_snv_preprocessing() -> None:
-    ds = make_dataset()
-
-    classifier = ds.ml.fit_classifier(
-        estimator=ThresholdClassifier(),
-        preprocess="snv",
-    )
-    result = ds.ml.predict_class()
-
-    assert isinstance(classifier, ThresholdClassifier)
-    assert "class_prediction" in result
-    assert result["class_prediction"].dtype == np.int32
-
-
-def test_fit_and_predict_support_unit_vector_preprocessing() -> None:
-    ds = make_dataset()
-
-    classifier = ds.ml.fit_classifier(
-        estimator=ThresholdClassifier(),
-        preprocess="unit_vector",
-    )
-    result = ds.ml.predict_class(preprocess="unit_vector")
-
-    assert isinstance(classifier, ThresholdClassifier)
-    assert "class_prediction" in result
-    assert result["class_prediction"].dtype == np.int32
-
-
-def test_invalid_preprocess_raises_value_error() -> None:
-    ds = make_dataset()
-
-    with pytest.raises(ValueError, match="preprocess must be one of"):
-        ds.ml.fit_classifier(estimator=ThresholdClassifier(), preprocess="bad")
-
-
-def test_fit_and_predict_support_builtin_pls_binary() -> None:
-    ds = make_dataset()
-
-    classifier = ds.ml.fit_classifier(estimator=ds.ml.make_pls_classifier(n_components=2))
-    result = ds.ml.predict_class()
-
-    assert "PLSDAClassifier" in type(classifier).__name__
-    assert "class_prediction" in result
-    predicted_classes = set(np.unique(result["class_prediction"].values))
-    assert predicted_classes <= {0, 1, 2}
-
-
-def test_fit_and_predict_support_builtin_pls_multiclass() -> None:
-    reflectance = np.array(
-        [
-            [
-                [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
-                [[0.4, 0.4], [0.5, 0.5], [0.6, 0.6]],
-            ]
-        ],
-        dtype=np.float32,
-    )
-    roi = np.array([[[1, 2, 3], [1, 2, 3]]], dtype=np.uint8)
-    ds = xr.Dataset(
-        data_vars={
-            "reflectance": (("box", "line", "sample", "wl"), reflectance),
-            "roi": (("box", "line", "sample"), roi),
-        },
-        coords={
-            "box": [1],
-            "line": [0, 1],
-            "sample": [0, 1, 2],
-            "wl": [500.0, 600.0],
-        },
-    )
-
-    classifier = ds.ml.fit_classifier(estimator=ds.ml.make_pls_classifier(n_components=2))
-    result = ds.ml.predict_class()
-
-    assert "PLSDAClassifier" in type(classifier).__name__
-    predicted_classes = set(np.unique(result["class_prediction"].values))
-    assert predicted_classes <= {1, 2, 3}
-    assert len(predicted_classes) >= 2
-
-
-def test_make_rf_classifier_returns_sklearn_forest() -> None:
-    ds = make_dataset()
-
-    classifier = ds.ml.make_rf_classifier(n_estimators=25, random_state=42)
-
-    assert type(classifier).__name__ == "RandomForestClassifier"
-    assert classifier.n_estimators == 25
-
-
-def test_fit_classifier_uses_default_rf_when_estimator_missing() -> None:
-    ds = make_dataset()
-
-    classifier = ds.ml.fit_classifier(random_state=42)
-
-    assert type(classifier).__name__ == "RandomForestClassifier"
-
-
-def test_make_hgb_classifier_returns_sklearn_hist_gradient_boosting() -> None:
+def test_make_hgb_classifier_returns_wrapper() -> None:
     ds = make_dataset()
 
     classifier = ds.ml.make_hgb_classifier(
@@ -200,58 +49,246 @@ def test_make_hgb_classifier_returns_sklearn_hist_gradient_boosting() -> None:
         learning_rate=0.05,
     )
 
-    assert type(classifier).__name__ == "HistGradientBoostingClassifier"
+    assert type(classifier).__name__ == "HGBDAClassifier"
+    assert classifier.random_state == 42
     assert classifier.max_depth == 3
     assert classifier.max_iter == 50
     assert classifier.learning_rate == 0.05
 
 
+def test_fit_classifier_requires_estimator() -> None:
+    ds = make_dataset()
+
+    with pytest.raises(ValueError, match="An estimator is required"):
+        ds.ml.fit_classifier(estimator=None)
+
+
 def test_fit_and_predict_support_hgb_classifier() -> None:
     ds = make_dataset()
 
-    hgb = ds.ml.make_hgb_classifier(random_state=42, max_iter=20)
-    classifier = ds.ml.fit_classifier(estimator=hgb, preprocess="none")
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    classifier = ds.ml.fit_classifier(estimator=hgb)
     result = ds.ml.predict_class(output_name="class_prediction_hgb")
 
-    assert type(classifier).__name__ == "HistGradientBoostingClassifier"
+    assert type(classifier).__name__ == "HGBDAClassifier"
     assert "class_prediction_hgb" in result
     predicted_classes = set(np.unique(result["class_prediction_hgb"].values))
     assert predicted_classes <= {0, 1, 2}
 
 
-def test_image_edge_distance_adds_one_feature_in_fit() -> None:
+def test_hgb_binary_labels_1_and_2_are_preserved() -> None:
     ds = make_dataset()
-    recorder = ShapeRecordingClassifier()
 
-    ds.ml.fit_classifier(
-        estimator=recorder,
-        use_image_edge_distance=True,
-        preprocess="none",
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb, unlabeled=0)
+    result = ds.ml.predict_class(estimator=hgb, output_name="class_prediction_hgb_12", unlabeled=0)
+
+    predicted_classes = set(np.unique(result["class_prediction_hgb_12"].values))
+    assert predicted_classes <= {1, 2}
+
+
+def test_hgb_predict_class_handles_mask_and_nans() -> None:
+    ds = make_dataset().copy()
+    ds["reflectance"][0, 0, 1, 0] = np.nan
+    ds["mask"] = xr.DataArray(
+        np.array([[[True, False, True, True], [True, True, True, True]]], dtype=bool),
+        coords=ds["mask"].coords,
+        dims=ds["mask"].dims,
     )
 
-    assert recorder.fit_shape is not None
-    # Original dataset has 2 spectral features, image-edge distance adds one.
-    assert recorder.fit_shape[1] == 3
-
-
-def test_image_edge_distance_setting_is_inherited_in_predict() -> None:
-    ds = make_dataset()
-    recorder = ShapeRecordingClassifier()
-
-    ds.ml.fit_classifier(
-        estimator=recorder,
-        use_image_edge_distance=True,
-        preprocess="none",
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb)
+    result = ds.ml.predict_class(
+        estimator=hgb,
+        output_name="class_prediction_hgb",
+        use_mask=True,
+        unlabeled=0,
     )
-    ds.ml.predict_class(estimator=recorder)
 
-    assert recorder.predict_shape is not None
-    assert recorder.predict_shape[1] == 3
+    predicted = result["class_prediction_hgb"].values
+    assert predicted[0, 0, 1] == 0
 
 
-def test_image_edge_distance_values_match_expected_on_tiny_grid() -> None:
+def test_predict_class_on_dask_backed_dataset_stays_lazy() -> None:
+    ds = make_dataset().chunk({"box": 1, "line": 1, "sample": 2, "wl": -1})
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb)
+    result = ds.ml.predict_class(output_name="class_prediction_dask")
+
+    assert "class_prediction_dask" in result
+    assert isinstance(result["class_prediction_dask"].data, Array)
+    assert result["class_prediction_dask"].dims == ("box", "line", "sample")
+
+
+def test_predict_class_on_dask_backed_dataset_respects_mask() -> None:
+    ds = make_dataset().chunk({"box": 1, "line": 1, "sample": 2, "wl": -1})
+    mask = np.array([[[True, False, True, True], [False, False, True, True]]], dtype=bool)
+    ds["mask"] = xr.DataArray(mask, coords=ds["mask"].coords, dims=ds["mask"].dims).chunk(
+        {"box": 1, "line": 1, "sample": 2}
+    )
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb)
+    result = ds.ml.predict_class(output_name="class_prediction_dask", use_mask=True)
+
+    predicted = result["class_prediction_dask"].compute().values
+    assert predicted[0, 0, 1] == 0
+    assert predicted[0, 1, 0] == 0
+    assert predicted[0, 1, 1] == 0
+
+
+def test_fit_and_predict_hgb_with_image_edge_distance() -> None:
     ds = make_dataset()
-    distances = ds.ml._image_edge_distance_feature_array().reshape(1, 2, 3)
 
-    expected = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]], dtype=np.float32)
-    np.testing.assert_array_equal(distances, expected)
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb, features=["spectral", "edge_distance"])
+    result = ds.ml.predict_class(
+        estimator=hgb,
+        output_name="class_prediction_hgb_edge",
+        features=["spectral", "edge_distance"],
+    )
+
+    assert "class_prediction_hgb_edge" in result
+    predicted = result["class_prediction_hgb_edge"].values
+    assert predicted.shape == ds["roi"].shape
+
+
+def test_hgb_exported_parameters_available_after_fit() -> None:
+    ds = make_dataset()
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(estimator=hgb)
+
+    (
+        classes,
+        feature_idx,
+        threshold,
+        left_child,
+        right_child,
+        leaf_value,
+        tree_offsets,
+        class_tree_start,
+        class_tree_end,
+        baseline,
+    ) = hgb.exported_parameters()
+
+    assert classes.ndim == 1
+    assert feature_idx.ndim == 1
+    assert threshold.shape == feature_idx.shape
+    assert left_child.shape == feature_idx.shape
+    assert right_child.shape == feature_idx.shape
+    assert leaf_value.shape == feature_idx.shape
+    assert tree_offsets.ndim == 1
+    assert class_tree_start.shape == classes.shape
+    assert class_tree_end.shape == classes.shape
+    assert baseline.shape == classes.shape
+
+
+def test_fit_and_predict_with_scalar_and_sobel_features() -> None:
+    ds = make_dataset()
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    ds.ml.fit_classifier(
+        estimator=hgb,
+        features=["spectral", "mean_reflectance", "sobel_h", "sobel_v"],
+    )
+    result = ds.ml.predict_class(
+        estimator=hgb,
+        output_name="class_prediction_hgb_extra",
+        features=["spectral", "mean_reflectance", "sobel_h", "sobel_v"],
+    )
+
+    assert "class_prediction_hgb_extra" in result
+    predicted = result["class_prediction_hgb_extra"].values
+    assert predicted.shape == ds["roi"].shape
+
+
+def test_fit_and_predict_with_new_spatial_features() -> None:
+    ds = make_dataset()
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    features = [
+        "spectral",
+        "sobel_magnitude",
+        "local_mean_3x3",
+        "local_var_3x3",
+    ]
+
+    ds.ml.fit_classifier(estimator=hgb, features=features)
+    result = ds.ml.predict_class(
+        estimator=hgb,
+        output_name="class_prediction_hgb_new_spatial",
+        features=features,
+    )
+
+    assert "class_prediction_hgb_new_spatial" in result
+    predicted = result["class_prediction_hgb_new_spatial"].values
+    assert predicted.shape == ds["roi"].shape
+
+
+def test_invalid_feature_name_raises() -> None:
+    ds = make_dataset()
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=20)
+
+    with pytest.raises(ValueError, match="features entries must be one of"):
+        ds.ml.fit_classifier(estimator=hgb, features=["spectral", "bad_feature"])  # type: ignore[list-item]
+
+
+def test_fit_and_predict_with_new_scalar_spectral_features() -> None:
+    ds = make_dataset()
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    features = [
+        "spectral",
+        "mean_reflectance",
+        "spectral_std",
+        "global_slope",
+        "deriv1_energy",
+        "deriv2_energy",
+    ]
+
+    ds.ml.fit_classifier(estimator=hgb, features=features)
+    result = ds.ml.predict_class(
+        estimator=hgb,
+        output_name="class_prediction_hgb_new_scalar",
+        features=features,
+    )
+
+    assert "class_prediction_hgb_new_scalar" in result
+    predicted = result["class_prediction_hgb_new_scalar"].values
+    assert predicted.shape == ds["roi"].shape
+
+
+def test_predict_hgb_with_mixed_features_and_aux_coord() -> None:
+    ds = make_dataset().assign_coords(fname=("box", ["sokli-267_1"]))
+
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+    features = [
+        "spectral",
+        "edge_distance",
+        "mean_reflectance",
+        "spectral_std",
+        "global_slope",
+        "deriv1_energy",
+        "deriv2_energy",
+    ]
+
+    ds.ml.fit_classifier(estimator=hgb, features=features)
+    result = ds.ml.predict_class(
+        estimator=hgb,
+        output_name="class_prediction_hgb_mixed_aux_coord",
+        features=features,
+    )
+
+    assert "class_prediction_hgb_mixed_aux_coord" in result
+    predicted = result["class_prediction_hgb_mixed_aux_coord"].values
+    assert predicted.shape == ds["roi"].shape
+
+
+def test_spatial_features_require_box_only_chunking() -> None:
+    ds = make_dataset().chunk({"box": 1, "line": 1, "sample": 2, "wl": -1})
+    hgb = ds.ml.make_hgb_classifier(random_state=0, max_depth=3, max_iter=80)
+
+    with pytest.raises(ValueError, match="Spatial features require box-only chunking"):
+        ds.ml.fit_classifier(estimator=hgb, features=["spectral", "sobel_h"]) 
