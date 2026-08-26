@@ -758,6 +758,9 @@ def open_dataset(
         start_depth (float | None, optional): Start depth of the corebox. Defaults to None.
         end_depth (float | None, optional): End depth of the corebox. Defaults to None.
 
+    Raises:
+        FileNotFoundError: If .img or .dat sidecar files are not found.
+
     Returns:
         xr.Dataset: Dataset that contains data from the single corebox.
     """
@@ -775,11 +778,15 @@ def open_dataset(
     img_shape = _parse_shape(header)
     npy_dtype = _parse_dtype(header=header)
 
+    img_path = None
     for extension in (".img", ".dat"):
         candidate = hdr_path.with_suffix(extension)
         if candidate.exists():
             img_path = candidate
             break
+
+    if img_path is None:
+        raise FileNotFoundError(f".img or .dat sidecar file not found for {hdr_path}")
     img_dask = _read_img(img_path, img_shape, npy_dtype)
 
     wavelengths = [float(w) for w in header["wavelength"]]
