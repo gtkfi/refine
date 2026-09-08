@@ -244,18 +244,22 @@ class Feature:
                 else:
                     upper = True
 
-                depth_position = (
+                strength_position = (
                     wl_segment.spectral.remove_continuum(upper=upper)
                     .sel(wl=slice(feature_start, feature_end))
-                    .spectral.fit_quadratic()
+                    .spectral.fit_quadratic(peak=not upper)
                 )
 
                 da = xr.concat(
                     [
-                        depth_position["absorption_depth"],
-                        depth_position["absorption_position"],
+                        strength_position["feature_strength"],
+                        strength_position["feature_position"],
                     ],
-                    dim=xr.IndexVariable("absorption_metric", ["depth", "position"]),
+                    dim=xr.IndexVariable("metric", ["strength", "position"]),
+                    combine_attrs="drop",
+                ).assign_coords(
+                    feature_type="trough" if upper else "peak",
+                    strength_definition="relative_depth" if upper else "reflectance_height",
                 )
 
                 computed_features.append(da)
@@ -278,6 +282,14 @@ class Feature:
         If no feature_csv is given, built-in reference features will be computed.
         If no selection is given, all features from the feature_csv will be computed.
 
+        Features marked ``peak`` use lower-hull subtraction and quadratic maxima.
+        Their ``strength`` metric is peak height in input reflectance units.
+        Troughs retain upper-hull division and relative absorption depth.
+        ``spectral_features`` contains ``strength`` and ``position`` along ``metric``.
+        Coordinates ``feature_type`` and ``strength_definition`` describe each
+        feature without adding dimensions. Strengths with different definitions
+        are not directly comparable.
+
         Args:
             feature_csv (str | Path, optional): Path to file containing feature info. Defaults to reference_features_path.
             select_by_id (int | list[int] | None, optional): Selected feature id(s). Defaults to None.
@@ -299,15 +311,17 @@ class Feature:
             selected_features
         )
 
-        absorption_da = xr.concat(
-            computed_features, dim=xr.IndexVariable("feature", feature_ids)
+        features_da = xr.concat(
+            computed_features,
+            dim=xr.IndexVariable("feature", feature_ids),
+            coords=["feature_type", "strength_definition"],
         )
 
         splitted = [d.split(",") for d in associations]
         stripped = [[s.strip() for s in sublist] for sublist in splitted]
         association_idx = pd.Index(stripped, dtype=object)
 
-        ds = absorption_da.to_dataset(name="absorption")
+        ds = features_da.to_dataset(name="spectral_features")
         ds = ds.assign_coords(association=("feature", association_idx))
 
         if "mask" in self._obj:

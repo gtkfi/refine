@@ -7,6 +7,30 @@ from refine.accessors.downhole import compute_depth
 from refine.holes import hole_display_name
 
 
+@pytest.mark.parametrize(
+    "metric, label",
+    [("strength", "Feature strength"), ("position", "Feature position (nm)")],
+)
+def test_box_feature_uses_neutral_metric_label(metric, label):
+    data = xr.DataArray(
+        np.arange(6, dtype=float).reshape(3, 2),
+        dims=("line", "sample"),
+        coords={
+            "line": [0, 1, 2],
+            "sample": [0, 1],
+            "fname": "example",
+            "box": 1,
+            "feature": 11215,
+            "metric": metric,
+            "feature_type": "peak",
+            "strength_definition": "reflectance_height",
+        },
+        name="spectral_features",
+    )
+    figure = data.viz.box_feature(height=2, aspect_ratio=1)
+    assert figure.axes[-1].get_ylabel() == label
+
+
 def test_downhole_plot_title_uses_hole_alias():
     data = xr.DataArray(
         np.array([1.0, 2.0, 3.0]),
@@ -18,7 +42,7 @@ def test_downhole_plot_title_uses_hole_alias():
             "depth": ("pix", [0.0, 1.0, 2.0]),
         },
         attrs={"hole_num_to_name": {1: "DDH1"}},
-        name="absorption",
+        name="spectral_features",
     )
 
     fig = data.viz.downhole()
@@ -43,8 +67,12 @@ def test_downhole_plot_real_depths_true_propagates_depth_error():
     data = xr.DataArray(
         np.array([1.0, 2.0, 3.0]),
         dims=("pix",),
-        coords={"pix": [0, 1, 2], "hole": ("pix", [1, 1, 1]), "box": ("pix", [1, 1, 2])},
-        name="absorption",
+        coords={
+            "pix": [0, 1, 2],
+            "hole": ("pix", [1, 1, 1]),
+            "box": ("pix", [1, 1, 2]),
+        },
+        name="spectral_features",
     )
 
     with pytest.raises(ValueError, match="Depth information not available"):

@@ -150,12 +150,12 @@ class VizBox:
 
         text = text + "box: " + str(da.box.values) + " | "
         text = text + "feature: " + str(da.feature.values) + " | "
-        text = text + "absorption " + str(da.absorption_metric.values)
+        text = text + "feature " + str(da.metric.values)
 
-        if str(da.absorption_metric.values) == "position":
-            cbar_label = "Absorption position (nm)"
+        if str(da.metric.values) == "position":
+            cbar_label = "Feature position (nm)"
         else:
-            cbar_label = "Absorption depth"
+            cbar_label = "Feature strength"
 
         height, aspect_ratio = self._get_image_dimensions(
             height=height, rows_per_inch=rows_per_inch, aspect_ratio=aspect_ratio
