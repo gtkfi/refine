@@ -299,7 +299,12 @@ class VizBox:
             xcoord = compute_depth(da)
 
         title = "Hole: " + hole_display_name(da.hole.values[0], da.attrs) + "\n"
+        metric = da.coords.get("metric")
         for coord in da.coords:
+            if coord == "strength_definition" and (
+                metric is None or metric.ndim != 0 or metric.item() != "strength"
+            ):
+                continue
             if "pix" not in da.coords[coord].dims:
                 title = title + str(coord) + ": " + str(da[coord].values) + "\n"
 

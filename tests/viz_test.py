@@ -50,6 +50,43 @@ def test_downhole_plot_title_uses_hole_alias():
     assert fig.axes[0].get_title().startswith("Hole: DDH1")
 
 
+@pytest.mark.parametrize("metric", ["strength", "position", None])
+@pytest.mark.parametrize(
+    "feature_type, strength_definition",
+    [("trough", "relative_depth"), ("peak", "reflectance_height")],
+)
+def test_downhole_title_shows_strength_definition_only_for_strength(
+    metric, feature_type, strength_definition
+):
+    data = xr.DataArray(
+        np.array([1.0, 2.0, 3.0]),
+        dims=("pix",),
+        coords={
+            "pix": [0, 1, 2],
+            "hole": ("pix", [1, 1, 1]),
+            "box": ("pix", [1, 1, 2]),
+            "depth": ("pix", [0.0, 1.0, 2.0]),
+            "feature_type": feature_type,
+            "strength_definition": strength_definition,
+        },
+        name="spectral_features_avg",
+    )
+    if metric is not None:
+        data = data.assign_coords(metric=metric)
+    original = data.copy(deep=True)
+
+    figure = data.viz.downhole(window=2)
+
+    title = figure.axes[0].get_title()
+    assert f"feature_type: {feature_type}" in title
+    if metric == "strength":
+        assert f"strength_definition: {strength_definition}" in title
+    else:
+        assert "strength_definition" not in title
+        assert strength_definition not in title
+    xr.testing.assert_identical(data, original)
+
+
 def test_compute_depth_accepts_string_hole_depth_keys():
     data = xr.DataArray(
         np.array([1.0, 2.0, 3.0]),
