@@ -148,7 +148,7 @@ def build_convex_hull(
 
 
 @njit
-def interpolate_and_divide(
+def interpolate_continuum(
     wl: NDArray[np.float64],
     reflectance: NDArray[np.float64],
     hull_x: NDArray[np.float64],
@@ -157,12 +157,12 @@ def interpolate_and_divide(
     is_upper: bool,
     continuum_removed: NDArray[np.float64],
 ) -> None:
-    """Interpolate a convex-hull continuum and compute normalized reflectance.
+    """Interpolate a convex-hull continuum and remove it from reflectance.
 
     For each wavelength, this function linearly interpolates the continuum
-    defined by a precomputed convex hull and divides the reflectance value
-    by the interpolated continuum (or vice versa). The result is written
-    in-place to the provided output array.
+    defined by a precomputed convex hull. Upper-hull removal divides reflectance
+    by the continuum; lower-hull removal subtracts the continuum from reflectance.
+    The result is written in-place to the provided output array.
 
     Args:
         wl (NDArray):
@@ -177,7 +177,7 @@ def interpolate_and_divide(
             Number of valid hull points stored in `hull_x` and `hull_y`.
         is_upper (bool):
             If True, compute `reflectance / continuum` using the upper hull.
-            If False, compute `continuum / reflectance` using the lower hull.
+            If False, compute `reflectance - continuum` using the lower hull.
         continuum_removed (NDArray):
             Preallocated 1D array where the continuum-removed spectrum is written.
 
@@ -185,8 +185,8 @@ def interpolate_and_divide(
         - The hull coordinates must be ordered by increasing wavelength.
         - Continuum values are obtained by linear interpolation between
           neighboring hull points.
-        - If either the interpolated continuum or reflectance is non-positive,
-          the corresponding output value is set to NaN.
+                - Upper-hull division returns NaN for non-positive continuum or reflectance.
+                    Lower-hull subtraction accepts zero and negative values without division.
     """
 
     seg = 0
@@ -204,8 +204,10 @@ def interpolate_and_divide(
 
         r = reflectance[k]
 
-        if continuum > 0.0 and r > 0.0:
-            continuum_removed[k] = r / continuum if is_upper else continuum / r
+        if not is_upper:
+            continuum_removed[k] = r - continuum
+        elif continuum > 0.0 and r > 0.0:
+            continuum_removed[k] = r / continuum
         else:
             continuum_removed[k] = np.nan
 
@@ -245,7 +247,7 @@ def remove_continuum_chunk(
         is_upper (bool):
             If True, apply upper-hull continuum removal
             (reflectance divided by continuum). If False, apply lower-hull
-            continuum removal (continuum divided by reflectance).
+            continuum removal (reflectance minus continuum).
 
     Returns:
         NDArray:
@@ -282,7 +284,7 @@ def remove_continuum_chunk(
 
         hull_size = build_convex_hull(wl_1d, pix_reflectance, is_upper, hull_x, hull_y)
 
-        interpolate_and_divide(
+        interpolate_continuum(
             wl_1d,
             pix_reflectance,
             hull_x,
@@ -334,14 +336,17 @@ def argmin_with_value(cr_spectrum: NDArray[np.float64]) -> tuple[int, np.float64
 def quadratic_vertex(
     wl_1d: NDArray[np.float64], cr_spectrum: NDArray[np.float64], min_idx: int
 ) -> tuple[float, float, bool]:
-    """Estimate the vertex of a quadratic fit around a local minimum.
+    """Estimate an absorption minimum by three-point quadratic direct substitution.
 
-    This function fits a quadratic curve to three consecutive points
-    of a continuum removed spectrum—centered at a previously identified local minimum
-    and computes the vertex of the fitted parabola.
+    This function interpolates three consecutive continuum-removed reflectance
+    samples with a quadratic, following Rodger et al. (2012), Section 2.2,
+    Eqs. (3)-(9). The coefficients of ``q(wl) = a * wl**2 + b * wl + c``
+    are solved by direct substitution, and the vertex is evaluated at
+    ``x_v = -b / (2 * a)``.
 
     The fit is performed using the points at indices
-    ``min_idx - 1``, ``min_idx``, and ``min_idx + 1``.
+    ``min_idx - 1``, ``min_idx``, and ``min_idx + 1``, centered on a
+    previously identified minimum. Equal wavelength spacing is not required.
 
     Args:
         wl_1d (NDArray):
@@ -356,7 +361,9 @@ def quadratic_vertex(
         tuple:
             A tuple ``(x_v, y_v, valid)`` where:
             - ``x_v`` (float): Wavelength of the estimated quadratic vertex.
-            - ``y_v`` (float): Value of the spectrum at the vertex.
+            - ``y_v`` (float): Fitted continuum-removed reflectance at the vertex,
+                            not absorption depth. The caller calculates depth as ``1 - y_v``
+                            following Eq. (10) of Rodger et al. (2012).
             - ``valid`` (bool): True if a valid quadratic fit was obtained;
               False otherwise.
 
@@ -366,8 +373,27 @@ def quadratic_vertex(
     Notes:
         - The function requires ``min_idx`` to be strictly interior
           (``0 < min_idx < len(cr_spectrum) - 1``).
-        - The quadratic fit is rejected if the denominator is near zero
-          or if the fitted parabola opens downward (non-physical minimum).
+        - The quadratic fit is rejected if ``abs(a_d) < 1e-15`` or
+            ``a <= 0`` (zero curvature or a downward-opening parabola).
+        - Differences of squared wavelengths are evaluated in factored form,
+            using ``(x - y) * (x + y)`` rather than ``x**2 - y**2``.
+
+        Implementation notation corresponding to the paper:
+        - ``wl_l``, ``wl_c``, ``wl_r``: wavelengths ``lambda_{-1}``,
+            ``lambda_0``, ``lambda_{+1}``, respectively.
+        - ``r_l``, ``r_c``, ``r_r``: corresponding continuum-removed
+            reflectances ``rho_{-1}``, ``rho_0``, ``rho_{+1}``.
+        - ``wl_diff_cl`` and ``wl_diff_lr``: ``wl_c - wl_l`` and ``wl_l - wl_r``.
+        - ``wl_sq_diff_cl`` and ``wl_sq_diff_rl``: ``wl_c**2 - wl_l**2``
+            and ``wl_r**2 - wl_l**2``, evaluated in factored form.
+        - ``a_n`` and ``a_d``: numerator and denominator of ``a``,
+            following Eqs. (5)-(7).
+
+        References:
+                Rodger, A., Laukamp, C., Haest, M., and Cudahy, T. (2012).
+                A simple quadratic method of absorption feature wavelength estimation
+                in continuum removed spectra. Remote Sensing of Environment,
+                118, 273-283.
     """
 
     n = cr_spectrum.size
@@ -382,23 +408,23 @@ def quadratic_vertex(
     r_c = cr_spectrum[min_idx]
     r_r = cr_spectrum[min_idx + 1]
 
-    dx_c = wl_c - wl_l
-    dx_r = wl_r - wl_l
-    sx_c = wl_c + wl_l
-    sx_r = wl_r + wl_l
+    wl_diff_cl = wl_c - wl_l
+    wl_diff_lr = wl_l - wl_r
+    wl_sq_diff_cl = wl_diff_cl * (wl_c + wl_l)
+    wl_sq_diff_rl = (wl_r - wl_l) * (wl_r + wl_l)
 
-    num = (r_c - r_l) * dx_r - (r_r - r_l) * dx_c
-    den = (dx_c * sx_c) * dx_r - (dx_r * sx_r) * dx_c
+    a_n = (r_c - r_l) * wl_diff_lr + (r_r - r_l) * wl_diff_cl
+    a_d = wl_diff_lr * wl_sq_diff_cl + wl_diff_cl * wl_sq_diff_rl
 
-    if abs(den) < 1e-15:
+    if abs(a_d) < 1e-15:
         return np.nan, 0.0, False
 
-    a = num / den
+    a = a_n / a_d
     if a <= 0.0:
         return np.nan, 0.0, False
 
-    b = ((r_r - r_l) - a * (dx_r * sx_r)) / (wl_r - wl_l)
-    c = r_c - a * wl_c * wl_c - b * wl_c
+    b = ((r_c - r_l) - a * wl_sq_diff_cl) / wl_diff_cl
+    c = r_l - a * wl_l * wl_l - b * wl_l
 
     x_v = -b / (2.0 * a)
     y_v = a * x_v * x_v + b * x_v + c
@@ -412,9 +438,10 @@ def quadratic_fit_chunk(
     chunk_mask: NDArray[np.bool_],
     wl_1d: NDArray[np.float64],
     has_mask: bool,
-    min_depth: float,
+    min_strength: float,
+    is_peak: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Refine absorption minima using quadratic fitting on a chunk of spectra.
+    """Refine absorption minima or reflection maxima in a chunk of spectra.
 
     This function processes a chunk of continuum-removed spectra and, for each
     unmasked pixel, estimates the position and depth of an absorption feature.
@@ -437,10 +464,14 @@ def quadratic_fit_chunk(
         wl_1d (NDArray):
             1D array of wavelength values corresponding to the spectral
             dimension of ``chunk_cr_spectra``.
-        min_depth (float):
-            Minimum allowed absorption depth. If set to a non-negative
-            value, absorption features with depth smaller than ``min_depth``
+        min_strength (float):
+            Minimum allowed absorption depth or peak height. If set to a non-negative
+            value, absorption features with depth smaller than ``min_strength``
             are rejected.
+        is_peak (bool, default False):
+            If True, fit maxima of lower-hull-subtracted reflectance and return
+            their heights. Otherwise, fit minima of upper-hull-divided reflectance
+            and return their depths relative to one.
 
     Returns:
         tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -449,7 +480,7 @@ def quadratic_fit_chunk(
               ``(n_box, n_line, n_sample)`` containing the refined wavelength
               position of the absorption minimum for each pixel.
             - ``chunk_depth`` is a 3D array with the same shape containing
-              the corresponding absorption depth.
+                            the corresponding absorption depth or peak height.
 
             Invalid or rejected pixels are filled with NaN values.
 
@@ -458,6 +489,8 @@ def quadratic_fit_chunk(
           interaction between pixels.
         - Quadratic fitting is performed using only three points around
           the local minimum.
+                - Peak spectra are negated before fitting so the same minimum solver
+                    and curvature checks apply. Peak height is the negated vertex value.
         - Pixels for which a valid quadratic fit cannot be obtained, or
           which fail the depth threshold, are assigned NaN position and
           zero depth.
@@ -480,17 +513,20 @@ def quadratic_fit_chunk(
 
         pix_cr_spectrum = chunk_cr_spectra[box, line, sample]
 
+        if is_peak:
+            pix_cr_spectrum = -pix_cr_spectrum
+
         min_idx, _ = argmin_with_value(pix_cr_spectrum)
         x_v, y_v, ok = quadratic_vertex(wl_1d, pix_cr_spectrum, min_idx)
 
-        depth = 1.0 - y_v
+        depth = -y_v if is_peak else 1.0 - y_v
 
         if not ok:
             chunk_position[box, line, sample] = np.nan
             chunk_depth[box, line, sample] = 0.0
             continue
 
-        if min_depth >= 0.0 and depth < min_depth:
+        if min_strength >= 0.0 and depth < min_strength:
             chunk_position[box, line, sample] = np.nan
             chunk_depth[box, line, sample] = 0.0
             continue
@@ -512,7 +548,7 @@ class Spectral:
         This accessor applies continuum removal to hyperspectral reflectance data
         using a convex hull method. For each pixel spectrum, an upper or lower
         convex hull is constructed in wavelength-reflectance space and used to
-        normalize the spectrum, producing a continuum-removed result.
+        divide or subtract the continuum, producing a continuum-removed result.
 
         The computation is performed lazily and in parallel using chunk-wise execution via
         ``xarray.apply_ufunc`` and Numba-compiled kernels.
@@ -521,7 +557,8 @@ class Spectral:
             upper (bool, default True):
                 If True, apply upper-hull continuum removal
                 (reflectance divided by continuum). If False, apply lower-hull
-                continuum removal (continuum divided by reflectance).
+                continuum removal (reflectance minus continuum), leaving peaks
+                above a zero baseline in the input reflectance units.
 
         Returns:
             xr.Dataset:
@@ -536,6 +573,10 @@ class Spectral:
             - Masked pixels (where ``mask == False``) are propagated as NaNs in the
             output.
             - The output preserves the input dataset's coordinates and attributes.
+                        - The ``continuum_removed`` variable records ``continuum_removal``
+                            metadata so ``fit_quadratic()`` can distinguish peaks from troughs.
+                        - Lower-hull removal uses subtraction, not the previous reciprocal
+                            ratio. Peak heights and previous relative depths are not equivalent.
         """
         ds = self._obj
         reflectance = ds.reflectance.astype(np.float64)
@@ -571,6 +612,9 @@ class Spectral:
             output_dtypes=[np.float64],
         )
 
+        cr_spectra.attrs["continuum_removal"] = (
+            "upper_hull_divide" if upper else "lower_hull_subtract"
+        )
         data_vars = {"continuum_removed": cr_spectra}
 
         if has_mask:
@@ -582,35 +626,46 @@ class Spectral:
             attrs=ds.attrs,
         )
 
-    def fit_quadratic(self, min_depth: float = -1.0) -> xr.Dataset:
-        """Refine absorption features using quadratic fitting.
+    def fit_quadratic(
+        self, min_strength: float = -1.0, peak: bool | None = None
+    ) -> xr.Dataset:
+        """Refine absorption troughs or reflection peaks using quadratic fitting.
 
-        This accessor identifies and refines absorption-band minima in
-        continuum-removed reflectance spectra by applying a quadratic fit
-        around each local minimum. If continuum-removed spectra are not
-        already present in the dataset, they are computed automatically.
+        This accessor fits three samples around the deepest trough or highest
+        peak in the supplied continuum-removed spectrum. If continuum-removed
+        spectra are absent, upper-hull division is used for troughs and lower-hull
+        subtraction for peaks.
 
         The computation is performed lazily and in parallel for Dask-backed
         datasets using chunk-wise execution via ``xarray.apply_ufunc`` and
         Numba-compiled kernels.
 
         Args:
-            min_depth (float, default -1.0):
-                Minimum allowed absorption depth. If a non-negative value is
-                provided, absorption features with depth smaller than
-                ``min_depth`` are rejected.
+            min_strength (float, default -1.0):
+                Minimum allowed absorption depth or peak height. If non-negative,
+                features with strength below this value are rejected. For peaks,
+                the threshold is in input reflectance units, not relative depth.
+            peak (bool | None, default None):
+                If True, fit a maximum of lower-hull-subtracted reflectance.
+                If False, fit a minimum of upper-hull-divided reflectance.
+                If None, infer from ``continuum_removed`` metadata, defaulting
+                to troughs when metadata is absent. Use True for raw peak spectra
+                or externally supplied lower-hull-subtracted spectra.
 
         Returns:
             xr.Dataset:
                 A dataset containing:
-                - ``absorption_position``: Refined wavelength position of the
-                absorption minimum for each pixel.
-                - ``absorption_depth``: Corresponding absorption depth.
+                - ``feature_position``: Refined wavelength position of the
+                trough or peak for each pixel.
+                - ``feature_strength``: Relative absorption depth for troughs,
+                or fitted height above the lower hull in input reflectance units
+                for peaks. Its ``strength_definition`` attribute records which
+                definition applies.
                 - ``mask``: The original mask, preserved unchanged.
 
         Notes:
             - Quadratic fitting is performed using three points around each
-            identified minimum in the continuum-removed spectrum.
+            identified extremum in the continuum-removed spectrum.
             - Pixels for which a valid quadratic fit cannot be obtained, or
             which fail the depth threshold, are assigned NaN position and
             zero depth.
@@ -619,8 +674,15 @@ class Spectral:
         """
         ds = self._obj
 
+        if peak is None:
+            peak = (
+                "continuum_removed" in ds.data_vars
+                and ds.continuum_removed.attrs.get("continuum_removal")
+                == "lower_hull_subtract"
+            )
+
         if "continuum_removed" not in ds.data_vars:
-            ds = ds.spectral.remove_continuum()
+            ds = ds.spectral.remove_continuum(upper=not peak)
 
         wl_1d = np.asarray(ds.wl.values, dtype=np.float64)
 
@@ -640,11 +702,13 @@ class Spectral:
             mask,
             wl_1d,
             has_mask,
-            min_depth,
+            min_strength,
+            peak,
             input_core_dims=[
                 ["wl"],
                 [],
                 ["wl"],
+                [],
                 [],
                 [],
             ],
@@ -657,9 +721,19 @@ class Spectral:
             output_dtypes=[np.float64, np.float64],
         )
 
+        depth.attrs["long_name"] = (
+            "Peak height above lower hull" if peak else "Continuum-relative absorption depth"
+        )
+        depth.attrs["feature_type"] = "peak" if peak else "trough"
+        depth.attrs["strength_definition"] = (
+            "reflectance_height" if peak else "relative_depth"
+        )
+        position.attrs["long_name"] = "Spectral feature position"
+        if "units" in ds.wl.attrs:
+            position.attrs["units"] = ds.wl.attrs["units"]
         data_vars = {
-            "absorption_position": position,
-            "absorption_depth": depth,
+            "feature_position": position,
+            "feature_strength": depth,
         }
         if has_mask:
             data_vars["mask"] = ds["mask"]

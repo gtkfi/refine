@@ -69,7 +69,7 @@ def _validate_downhole_feature_inputs(ds: xr.Dataset) -> None:
         This validation is intentionally strict so export failures occur before
         expensive Dask graph construction.
     """
-    required_coords = {"feature", "absorption_metric", "hole", "box"}
+    required_coords = {"feature", "metric", "hole", "box"}
     required_dims = {"pix"}
 
     missing_coords = sorted(required_coords - set(ds.coords))
@@ -87,8 +87,8 @@ def _validate_downhole_feature_inputs(ds: xr.Dataset) -> None:
             f"{missing}."
         )
 
-    if "absorption" not in ds.data_vars:
-        raise ValueError("Saving downhole features as csv requires 'absorption' data variable")
+    if "spectral_features" not in ds.data_vars:
+        raise ValueError("Saving downhole features as csv requires 'spectral_features' data variable")
 
 
 def _get_row_chunks(ds: xr.Dataset) -> tuple:
@@ -144,23 +144,23 @@ def _build_feature_matrix(ds: xr.Dataset) -> tuple[da.Array, list[str]]:
         For two absorption metrics, feature columns are concatenated in metric
         order to keep column naming deterministic.
     """
-    metric_names = ds.absorption_metric.values
+    metric_names = ds.metric.values
     feature_names = ds.feature.values
     colnames: list[str] = []
 
-    if ds.absorption_metric.size == 2:
-        arr0 = ds.isel(absorption_metric=0).absorption.data
-        arr1 = ds.isel(absorption_metric=1).absorption.data
+    if ds.metric.size == 2:
+        arr0 = ds.isel(metric=0).spectral_features.data
+        arr1 = ds.isel(metric=1).spectral_features.data
         arr = da.hstack([arr0.T, arr1.T])
         colnames += [str(f) + "_" + str(metric_names[0]) for f in feature_names]
         colnames += [str(f) + "_" + str(metric_names[1]) for f in feature_names]
         return arr, colnames
 
-    metric_name = metric_names[0] if ds.absorption_metric.size == 1 else metric_names
-    if "absorption_metric" in ds.absorption.dims:
-        arr = ds.isel(absorption_metric=0).absorption.data.T
+    metric_name = metric_names[0] if ds.metric.size == 1 else metric_names
+    if "metric" in ds.spectral_features.dims:
+        arr = ds.isel(metric=0).spectral_features.data.T
     else:
-        arr = ds.absorption.data.T
+        arr = ds.spectral_features.data.T
     colnames += [str(f) + "_" + str(metric_name) for f in feature_names]
     return arr, colnames
 
@@ -244,10 +244,10 @@ class WriteDataArray:
         """
         da = self._obj
 
-        if "feature" not in da.dims and "absorption_metric" not in da.dims:
+        if "feature" not in da.dims and "metric" not in da.dims:
             raise ValueError("No absorption features found")
 
-        stacked = da.stack(band=("feature", "absorption_metric"))
+        stacked = da.stack(band=("feature", "metric"))
         stacked = stacked.transpose("band", "line", "sample")
 
         band_tuples = stacked.band.values

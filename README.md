@@ -16,3 +16,4 @@ hatch env create dev
 # Then activate the virtual environment:
 hatch shell dev
 ```
+
