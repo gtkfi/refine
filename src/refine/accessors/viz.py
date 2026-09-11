@@ -121,6 +121,8 @@ class VizBox:
         rows_per_inch: int | None = None,
         yincrease: bool = False,
         robust_scale: bool = True,
+        ymin: float | None = None,
+        ymax: float | None = None,
     ) -> Figure:
         """Produces plot of spectral feature within single corebox.
 
@@ -138,11 +140,20 @@ class VizBox:
                                         Defaults to False (top-left).
             robust_scale (bool, optional): uses 2nd and 98th percentiles instead of min and max for colormap scaling.
                                            Defaults to True.
+            ymin (float | None, optional): Lower color-scale limit, not a spatial y-axis limit.
+                                           None uses the limit determined by robust_scale.
+            ymax (float | None, optional): Upper color-scale limit, not a spatial y-axis limit.
+                                           None uses the limit determined by robust_scale.
+
+        Raises:
+            ValueError: If both limits are supplied and ymax is not greater than ymin.
 
         Returns:
             Figure: Spectral feature within a single corebox.
         """
         self._check_dims(req_dims=("line", "sample"))
+        if ymin is not None and ymax is not None and not ymax > ymin:
+            raise ValueError("ymax must be greater than ymin")
         da = self._obj
         text = "source: " + str(da.fname.values) + " \n"
         if "hole" in da.coords:
@@ -166,11 +177,13 @@ class VizBox:
                 aspect=aspect_ratio,
                 size=height,
                 robust=True,
+                vmin=ymin,
+                vmax=ymax,
                 yincrease=yincrease,
             )
         else:
-            vmin = float(da.min())
-            vmax = float(da.max())
+            vmin = float(da.min()) if ymin is None else ymin
+            vmax = float(da.max()) if ymax is None else ymax
 
             img = da.plot(
                 aspect=aspect_ratio,
