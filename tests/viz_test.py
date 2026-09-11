@@ -87,6 +87,66 @@ def test_downhole_title_shows_strength_definition_only_for_strength(
     xr.testing.assert_identical(data, original)
 
 
+@pytest.fixture
+def box_feature_data() -> xr.DataArray:
+    return xr.DataArray(
+        np.array([[0.2, 0.3], [0.4, 0.5], [0.6, 0.8]]),
+        dims=("line", "sample"),
+        coords={
+            "line": [0, 1, 2],
+            "sample": [0, 1],
+            "fname": "example",
+            "box": 1,
+            "feature": 11215,
+            "metric": "strength",
+        },
+        name="spectral_features",
+    )
+
+
+@pytest.mark.parametrize("robust_scale", [True, False])
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {},
+        {"ymin": None, "ymax": None},
+        {"ymin": 0},
+        {"ymax": 1},
+        {"ymin": 0, "ymax": 1},
+        {"ymin": 0.3, "ymax": 0.7},
+    ],
+)
+def test_box_feature_color_limits(
+    box_feature_data: xr.DataArray,
+    robust_scale: bool,
+    limits: dict[str, float | None],
+) -> None:
+    original = box_feature_data.copy(deep=True)
+    expected = np.percentile(original.values, [2, 98] if robust_scale else [0, 100])
+    for index, bound in enumerate(("ymin", "ymax")):
+        if limits.get(bound) is not None:
+            expected[index] = limits[bound]
+
+    figure = box_feature_data.viz.box_feature(
+        height=2, aspect_ratio=1, robust_scale=robust_scale, **limits
+    )
+
+    image = figure.axes[0].collections[0]
+    assert image.get_clim() == pytest.approx(expected)
+    assert (image.colorbar.vmin, image.colorbar.vmax) == pytest.approx(expected)
+    np.testing.assert_array_equal(image.get_array().reshape(original.shape), original.values)
+    xr.testing.assert_identical(box_feature_data, original)
+
+
+@pytest.mark.parametrize("robust_scale", [True, False])
+@pytest.mark.parametrize("ymin, ymax", [(1, 0), (0.5, 0.5)])
+def test_box_feature_rejects_invalid_color_limits(
+    box_feature_data: xr.DataArray, robust_scale: bool, ymin: float, ymax: float
+) -> None:
+    with pytest.raises(ValueError, match="ymax must be greater than ymin"):
+        box_feature_data.viz.box_feature(robust_scale=robust_scale, ymin=ymin, ymax=ymax)
+
+
 def test_compute_depth_accepts_string_hole_depth_keys():
     data = xr.DataArray(
         np.array([1.0, 2.0, 3.0]),
