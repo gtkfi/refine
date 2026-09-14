@@ -73,7 +73,7 @@ def evaluate_tree_components(
 
 
 @njit(inline="always")
-def evaluate_hgb_pixel_components(
+def evaluate_hgb_scores(
     spectrum: np.ndarray,
     scalar_values: np.ndarray,
     spectral_width: int,
@@ -87,8 +87,8 @@ def evaluate_hgb_pixel_components(
     class_tree_start: np.ndarray,
     class_tree_end: np.ndarray,
     baseline: np.ndarray,
-) -> np.uint8:
-    """Evaluate all class trees for a pixel and return predicted class.
+) -> np.ndarray:
+    """Evaluate all class trees for a pixel and return raw class scores.
 
     Args:
         spectrum (np.ndarray): Spectral feature values.
@@ -106,45 +106,11 @@ def evaluate_hgb_pixel_components(
         baseline (np.ndarray): Baseline score per class.
 
     Returns:
-        np.uint8: Predicted class label.
+        np.ndarray: Raw class scores, with zero as the binary reference score.
     """
     n_classes = classes.shape[0]
 
-    if n_classes == 2:
-        margin = baseline[1] - baseline[0]
-
-        for tree_id in range(class_tree_start[1], class_tree_end[1]):
-            margin += evaluate_tree_components(
-                spectrum,
-                scalar_values,
-                spectral_width,
-                tree_offsets[tree_id],
-                feature_idx,
-                threshold,
-                left_child,
-                right_child,
-                leaf_value,
-            )
-
-        for tree_id in range(class_tree_start[0], class_tree_end[0]):
-            margin -= evaluate_tree_components(
-                spectrum,
-                scalar_values,
-                spectral_width,
-                tree_offsets[tree_id],
-                feature_idx,
-                threshold,
-                left_child,
-                right_child,
-                leaf_value,
-            )
-
-        if margin > 0.0:
-            return classes[1]
-        return classes[0]
-
-    best_class = 0
-    best_score = -np.inf
+    scores = np.empty(n_classes, dtype=np.float64)
 
     for cls in range(n_classes):
         score = baseline[cls]
@@ -162,14 +128,40 @@ def evaluate_hgb_pixel_components(
                 leaf_value,
             )
 
-        if score > best_score:
-            best_score = score
-            best_class = cls
-
-    return classes[best_class]
+        scores[cls] = score
+    return scores
 
 
-@njit(parallel=True, fastmath=True)
+@njit(inline="always")
+def evaluate_hgb_pixel_components(
+    spectrum: np.ndarray, scalar_values: np.ndarray, spectral_width: int,
+    classes: np.ndarray, feature_idx: np.ndarray, threshold: np.ndarray,
+    left_child: np.ndarray, right_child: np.ndarray, leaf_value: np.ndarray,
+    tree_offsets: np.ndarray, class_tree_start: np.ndarray,
+    class_tree_end: np.ndarray, baseline: np.ndarray,
+) -> np.uint8:
+    """Return the first highest-scoring class, matching sklearn's tie handling."""
+    scores = evaluate_hgb_scores(
+        spectrum, scalar_values, spectral_width, classes, feature_idx, threshold,
+        left_child, right_child, leaf_value, tree_offsets, class_tree_start,
+        class_tree_end, baseline,
+    )
+    return classes[np.argmax(scores)]
+
+
+@njit(inline="always")
+def valid_feature_values(spectrum: np.ndarray, scalars: np.ndarray, spectral_width: int) -> bool:
+    """Check only enabled features, without fast-math finite-value assumptions."""
+    for band in range(spectral_width):
+        if not np.isfinite(spectrum[band]):
+            return False
+    for feature in range(scalars.size):
+        if not np.isfinite(scalars[feature]):
+            return False
+    return True
+
+
+@njit(parallel=True)
 def predict_hgb_chunk_components(
     chunk_reflectance: np.ndarray,
     chunk_scalar_features: np.ndarray,
@@ -187,6 +179,7 @@ def predict_hgb_chunk_components(
     n_scalar_active: int,
     has_mask: bool,
     unlabeled: int,
+    spectral_width: int | None = None,
 ) -> np.ndarray:
     """Predict classes for one reflectance chunk using exported HGB arrays.
 
@@ -207,11 +200,15 @@ def predict_hgb_chunk_components(
         n_scalar_active (int): Number of active scalar features.
         has_mask (bool): Whether mask should be enforced.
         unlabeled (int): Label assigned to invalid pixels.
+        spectral_width (int | None): Enabled spectral columns, or None to use
+            every wavelength. Pass zero for scalar-only models.
 
     Returns:
         np.ndarray: Predicted class chunk ``(box, line, sample)``.
     """
     n_box, n_line, n_sample, n_wl = chunk_reflectance.shape
+    if spectral_width is None:
+        spectral_width = n_wl
     output = np.empty((n_box, n_line, n_sample), dtype=np.uint8)
 
     n_pixels = n_box * n_line * n_sample
@@ -223,30 +220,16 @@ def predict_hgb_chunk_components(
             output[box, line, sample] = np.uint8(unlabeled)
             continue
 
-        valid = True
-
-        for band in range(n_wl):
-            if not np.isfinite(chunk_reflectance[box, line, sample, band]):
-                valid = False
-                break
-
-        if valid and n_scalar_active > 0:
-            for scalar_idx in range(n_scalar_active):
-                if not np.isfinite(chunk_scalar_features[box, line, sample, scalar_idx]):
-                    valid = False
-                    break
-
-        if not valid:
+        spectrum = chunk_reflectance[box, line, sample, :]
+        scalar_values = chunk_scalar_features[box, line, sample, :n_scalar_active]
+        if not valid_feature_values(spectrum, scalar_values, spectral_width):
             output[box, line, sample] = np.uint8(unlabeled)
             continue
-
-        spectrum = chunk_reflectance[box, line, sample, :]
-        scalar_values = chunk_scalar_features[box, line, sample, :]
 
         output[box, line, sample] = evaluate_hgb_pixel_components(
             spectrum,
             scalar_values,
-            n_wl,
+            spectral_width,
             classes,
             feature_idx,
             threshold,
@@ -259,6 +242,42 @@ def predict_hgb_chunk_components(
             baseline,
         )
 
+    return output
+
+
+@njit(parallel=True)
+def predict_hgb_proba_chunk_components(
+    chunk_reflectance: np.ndarray, chunk_scalar_features: np.ndarray,
+    chunk_mask: np.ndarray, classes: np.ndarray, feature_idx: np.ndarray,
+    threshold: np.ndarray, left_child: np.ndarray, right_child: np.ndarray,
+    leaf_value: np.ndarray, tree_offsets: np.ndarray, class_tree_start: np.ndarray,
+    class_tree_end: np.ndarray, baseline: np.ndarray, n_scalar_active: int,
+    has_mask: bool, unlabeled: int = 0, spectral_width: int | None = None,
+) -> np.ndarray:
+    """Return class probabilities per pixel; invalid and masked rows contain NaNs."""
+    n_box, n_line, n_sample, n_wl = chunk_reflectance.shape
+    if spectral_width is None:
+        spectral_width = n_wl
+    n_classes = classes.size
+    output = np.full((n_box, n_line, n_sample, n_classes), np.nan, dtype=np.float64)
+    for pixel in prange(n_box * n_line * n_sample):
+        box, line, sample = unflatten_pixel_index(pixel, n_line, n_sample)
+        if has_mask and not chunk_mask[box, line, sample]:
+            continue
+        spectrum = chunk_reflectance[box, line, sample, :]
+        scalars = chunk_scalar_features[box, line, sample, :n_scalar_active]
+        if not valid_feature_values(spectrum, scalars, spectral_width):
+            continue
+        if n_classes == 1:
+            output[box, line, sample, 0] = 1.0
+            continue
+        scores = evaluate_hgb_scores(
+            spectrum, scalars, spectral_width, classes, feature_idx, threshold,
+            left_child, right_child, leaf_value, tree_offsets, class_tree_start,
+            class_tree_end, baseline,
+        )
+        probabilities = np.exp(scores - np.max(scores))
+        output[box, line, sample, :] = probabilities / probabilities.sum()
     return output
 
 

@@ -4,13 +4,16 @@ import numpy as np
 import xarray as xr
 
 from refine.ml.features import FeatureBuilder
-from refine.ml.hgb_model import HGBDAClassifier
-from refine.ml.kernels import predict_hgb_chunk_components
+from refine.ml.hgb_model import HGBClassifier
+from refine.ml.kernels import (
+    predict_hgb_chunk_components,
+    predict_hgb_proba_chunk_components,
+)
 from refine.ml.types import PIXEL_DIMS, REFLECTANCE_VAR, FeatureName, FeatureTensors
 
 
 class Predictor:
-    """Run pixel-wise class prediction using the HGB fast path."""
+    """Run chunk-wise class or probability prediction with exported HGB trees."""
 
     def __init__(
         self,
@@ -34,60 +37,78 @@ class Predictor:
 
     def predict_chunkwise(
         self,
-        estimator: HGBDAClassifier,
+        estimator: HGBClassifier,
         unlabeled: int,
         use_mask: bool,
         features: tuple[FeatureName, ...],
+        probabilities: bool = False,
     ) -> xr.DataArray:
-        """Predict classes from reflectance using the HGB fast path.
+        """Build features and predict classes or probabilities from reflectance.
 
         Args:
-            estimator (HGBDAClassifier): Trained HGB estimator.
+            estimator (HGBClassifier): Trained HGB estimator.
             unlabeled (int): Label assigned to invalid or masked pixels.
             use_mask (bool): Whether to apply dataset mask.
             features (tuple[FeatureName, ...]): Feature set to use.
+            probabilities (bool): Return probabilities instead of labels.
+                Defaults to False. Invalid probability rows contain NaNs.
 
         Returns:
-            xr.DataArray: Prediction grid over pixel dimensions.
+            xr.DataArray: Uint8 labels on ``(box, line, sample)`` or float64
+            probabilities on ``(box, line, sample, class)`` with fitted labels
+            as class coordinates. Dask-backed input remains lazy.
+
+        Raises:
+            ValueError: If the model, feature layout or unlabeled sentinel is invalid.
         """
         ds = self._ds
         self._validate_label_range(unlabeled, "unlabeled")
 
-        tensors = self._feature_builder.build_feature_tensors(ds[REFLECTANCE_VAR], features)
+        tensors = self._feature_builder.build_feature_tensors(
+            ds[REFLECTANCE_VAR], features
+        )
 
-        predicted = self.predict_hgb(
+        return self.predict_hgb(
             tensors=tensors,
             estimator=estimator,
             unlabeled=unlabeled,
             use_mask=use_mask,
+            probabilities=probabilities,
         )
-        return predicted.transpose(*PIXEL_DIMS)
 
     def predict_hgb(
         self,
         tensors: FeatureTensors,
-        estimator: HGBDAClassifier,
+        estimator: HGBClassifier,
         unlabeled: int,
         use_mask: bool,
+        probabilities: bool = False,
     ) -> xr.DataArray:
         """Predict with exported HistGradientBoosting tree arrays.
 
         Args:
             tensors (FeatureTensors): Shared feature tensor representation.
-            estimator (HGBDAClassifier): Trained HGB wrapper.
+            estimator (HGBClassifier): Trained HGB wrapper.
             unlabeled (int): Label assigned to invalid or masked pixels.
             use_mask (bool): Whether to apply dataset mask.
+            probabilities (bool): Return per-class probabilities when True.
+                Defaults to False. ``unlabeled`` is unused for probabilities.
 
         Raises:
-            ValueError: If reflectance dimensions or exported feature indices are invalid.
+            ValueError: If the model is unfitted, reflectance dimensions or
+                feature count are incompatible, or exported labels/indices are invalid.
 
         Returns:
-            xr.DataArray: Predicted class grid over pixel dimensions.
+            xr.DataArray: Uint8 labels on ``(box, line, sample)`` or float64
+            probabilities on ``(box, line, sample, class)``. Invalid or masked
+            pixels receive ``unlabeled`` for labels and NaN for probabilities.
         """
         reflectance = tensors.reflectance
         feature_dims = [str(dim) for dim in reflectance.dims if dim not in PIXEL_DIMS]
         if len(feature_dims) != 1 or feature_dims[0] != "wl":
-            raise ValueError("HGB prediction expects reflectance with a single 'wl' feature dimension.")
+            raise ValueError(
+                "HGB prediction expects reflectance with a single 'wl' feature dimension."
+            )
 
         (
             classes_da,
@@ -109,10 +130,14 @@ class Predictor:
         spectral_width = reflectance.sizes["wl"] if tensors.include_spectral else 0
         n_scalar_active = int(scalar_tensor.sizes["scalar_feature"])
         n_features = spectral_width + n_scalar_active
+        if n_features != estimator.n_features_in_:
+            raise ValueError("Prediction feature count must match the fitted model.")
         split_features = feature_idx[feature_idx >= 0]
         max_allowed_feature = n_features - 1
         if np.any(split_features > max_allowed_feature):
-            raise ValueError("HGB feature indices are out of bounds for selected feature set.")
+            raise ValueError(
+                "HGB feature indices are out of bounds for selected feature set."
+            )
 
         has_mask = use_mask and "mask" in self._ds.data_vars
         if has_mask:
@@ -123,7 +148,9 @@ class Predictor:
         self._validate_prediction_range(classes)
 
         predicted = xr.apply_ufunc(
-            predict_hgb_chunk_components,
+            predict_hgb_proba_chunk_components
+            if probabilities
+            else predict_hgb_chunk_components,
             reflectance.astype(np.float32),
             scalar_tensor,
             mask,
@@ -152,17 +179,21 @@ class Predictor:
                 ["class"],
                 ["class"],
             ],
-            output_core_dims=[[]],
+            output_core_dims=[["class"]] if probabilities else [[]],
             kwargs={
                 "n_scalar_active": int(n_scalar_active),
                 "has_mask": bool(has_mask),
                 "unlabeled": int(unlabeled),
+                "spectral_width": int(spectral_width),
             },
             vectorize=False,
             dask="parallelized",
             dask_gufunc_kwargs={"allow_rechunk": False},
-            output_dtypes=[np.uint8],
+            output_dtypes=[np.float64 if probabilities else np.uint8],
         )
 
+        if probabilities:
+            return predicted.assign_coords({"class": classes}).transpose(
+                *PIXEL_DIMS, "class"
+            )
         return predicted.transpose(*PIXEL_DIMS)
-

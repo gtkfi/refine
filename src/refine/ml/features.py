@@ -228,7 +228,7 @@ class FeatureBuilder:
 
         feature: xr.DataArray
         if name == "edge_distance":
-            feature = self.prediction_edge_distance_grid(reflectance)
+            feature = self.edge_distance_grid(reflectance)
         elif name == "sobel_h":
             feature = self._sobel_h_grid_cached(reflectance, cache)
         elif name == "sobel_v":
@@ -326,7 +326,7 @@ class FeatureBuilder:
             ),
         )
 
-    def prediction_edge_distance_grid(self, reflectance: xr.DataArray) -> xr.DataArray:
+    def edge_distance_grid(self, reflectance: xr.DataArray) -> xr.DataArray:
         """Compute edge-distance feature from line/sample coordinates.
 
         Args:
