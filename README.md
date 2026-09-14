@@ -17,3 +17,15 @@ hatch env create dev
 hatch shell dev
 ```
 
+## Machine learning
+
+The dataset's `ml` accessor supports ROI-based HGB classification, box-grouped
+cross-validation, nested randomized tuning, and lazy class/probability prediction.
+See [the machine-learning workflow](docs/user_guide.qmd#machine-learning) for
+examples, input requirements, and evaluation caveats.
+
+## Development
+
+See the [developer guide](docs/developer_guide.md) for test commands,
+implementation notes, compatibility checks, and benchmarks.
+

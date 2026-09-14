@@ -123,4 +123,148 @@ When dealing with large multifile datasets with hundreds of `.hdr` files it is a
 vnswir_ds
 ```
 
+# Machine learning
+
+The classifier wrapper is available as `from refine.ml import HGBClassifier`.
+It replaces the former `HGBDAClassifier` name; the accessor factory remains
+`ds.ml.make_hgb_classifier()`.
+
+The `ml` accessor trains a histogram gradient boosting (HGB) classifier from
+integer ROI labels. Reflectance dimensions must be `(box, line, sample, wl)`;
+`roi` and optional boolean `mask` use `(box, line, sample)`. Labels must be in
+`[0, 255]`, with `0` treated as unlabeled by default. A different `unlabeled`
+sentinel can be supplied. Rows with non-finite enabled features are excluded
+from training and evaluation. Box coordinates must uniquely identify boxes.
+
+## Fixed-settings baseline
+
+The following examples assume an existing labeled dataset named `ds`.
+
+```python
+features = ("spectral", "mean_reflectance")
+model = ds.ml.make_hgb_classifier(
+  random_state=42,
+  max_iter=100,
+  min_samples_leaf=20,
+  class_weight="balanced",
+)
+
+baseline = ds.ml.cross_validate_classifier(
+  estimator=model,
+  features=features,
+  n_splits=5,
+  max_pixels=50000,
+  use_mask=True,
+  random_state=42,
+)
+print(baseline.metrics.mean("fold"))
+print(baseline.metrics.std("fold"))
+```
+
+Every pixel from a box stays in the same fold. Stratified group splitting attempts
+to balance classes while respecting boxes; exact class balance is not guaranteed.
+Evaluation requires at least two classes and enough labeled boxes. A class present
+in only one box is rejected. Classes present in fewer boxes than folds trigger a
+warning; a split that lacks a training class is rejected. Reduce fold counts or
+label more boxes when these checks fail. There is no hole-based grouping.
+
+`baseline.metrics` contains per-fold macro F1, balanced accuracy, per-class recall,
+and confusion matrices (true class on `class`, predicted class on
+`predicted_class`). Macro F1 uses the full evaluation class set with zero for an
+undefined class score; balanced accuracy averages recall over classes present in
+that validation fold. Scores are pixel-weighted within folds, not averaged per box.
+Fold standard deviation describes variation between folds, not a confidence interval.
+`baseline.predictions` contains held-out labels, predictions, fold IDs, source
+flattened pixel indices, and box coordinates. `baseline.splits` records train/test
+boxes and the actual sampled training pixel indices. Evaluation does not replace
+an existing fitted accessor model.
+
+## Nested box-grouped tuning
+
+```python
+tuned = ds.ml.tune_classifier(
+  estimator=model,
+  features=features,
+  param_distributions={
+    "learning_rate": [0.03, 0.1, 0.2],
+    "max_iter": [100, 200],
+    "max_leaf_nodes": [7, 15, 31],
+    "min_samples_leaf": [10, 20, 40],
+    "l2_regularization": [0.0, 1.0, 10.0],
+  },
+  n_iter=10,
+  outer_splits=5,
+  inner_splits=3,
+  scoring="f1_macro",
+  max_pixels=50000,
+  use_mask=True,
+  random_state=42,
+)
+print(tuned.validation.metrics.mean("fold"))
+print(tuned.search.best_params)
+```
+
+The inner loop selects hyperparameters using only the outer training boxes. The
+outer loop evaluates the selected settings on untouched boxes. Report
+`tuned.validation.metrics` as the independent nested-CV result. Each outer fold's
+search and memberships are available through `tuned.validation.searches`.
+
+After outer evaluation, a new grouped search uses all development boxes and its
+selected model is refitted and stored on `ds.ml`. `tuned.search.best_score` is
+this final tuning score, **not** an independent performance estimate. The final
+model is `tuned.classifier`. Choosing further features or search spaces after
+inspecting outer scores also constitutes model selection; reserve independent
+data if repeatedly iterating on those choices.
+
+`param_distributions` accepts lists of candidate values or distributions supported
+by sklearn's `ParameterSampler`. Candidates are evaluated sequentially.
+`scoring` accepts `"f1_macro"` or `"balanced_accuracy"`.
+Omitting `param_distributions` uses the five-parameter search space above.
+Fold counts, iterations, training cap, and seeds are configurable. With 5 outer
+folds, 3 inner folds, and 10 candidates, the workflow needs 186 fits including
+outer refits, the final search, and final refit.
+
+Automatic HGB early stopping is disabled by default and grouped evaluation rejects
+`early_stopping=True` because its random validation split is not box-aware.
+Tune `max_iter` instead. The wrapper also exposes `max_depth` and `class_weight`.
+
+## Sampling and memory
+
+Grouped evaluation materializes all finite labeled feature rows in memory.
+`max_pixels` limits training rows **inside each fold** and in the final refit; it
+does not limit validation rows or the memory required for the evaluation matrix.
+Stratified sampling is enabled by default in CV/tuning and retains proportional
+class coverage, including at least one row per class. A cap smaller than the
+number of classes is rejected. `stratified=False` uses uniform random sampling;
+evaluation rejects a sample that loses a training class.
+
+For ordinary `fit_classifier`, `stratified` defaults to False for compatibility.
+Non-finite training rows are removed after sampling, so the final training set
+can contain fewer rows than the cap. Spatial features require complete `line`
+and `sample` chunks:
+`.chunk({"box": 1, "line": -1, "sample": -1, "wl": -1})`.
+
+## Prediction and model transfer
+
+```python
+classified = ds.ml.predict_class(use_mask=True)
+probabilities = ds.ml.predict_proba(use_mask=True)
+
+other_classified = other_ds.ml.predict_class(estimator=tuned.classifier)
+```
+
+Predictions remain lazy for Dask-backed input. `class_prediction` has pixel
+dimensions and `uint8` values, using `unlabeled=0` for invalid/masked pixels.
+`class_probability` adds a `class` dimension containing the original class labels.
+Invalid/masked rows contain NaN for all classes. Finite probabilities sum to one;
+they are model probabilities, not independently calibrated confidence estimates.
+
+Models fitted through the accessor carry ordered feature names, wavelengths, and
+wavelength units. Prediction automatically reuses these settings and rejects
+incompatible inputs, including reordered wavelengths or changed feature order.
+A model fitted directly on a NumPy matrix requires explicit prediction features
+when used with the accessor; only its feature count can then be checked.
+Direct `classifier.predict(X)` and `classifier.predict_proba(X)` reject non-finite
+input instead of assigning an unlabeled class.
+
 # Command line interface
