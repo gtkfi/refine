@@ -78,3 +78,39 @@ def hole_display_names(hole_nums: Any, attrs: Mapping[str, Any]) -> list[str]:
         list[str]: Display labels for each input hole value.
     """
     return [hole_display_name(hole_num, attrs) for hole_num in hole_nums]
+
+
+def resolve_hole_id(
+    hole_value: Any,
+    attrs: Mapping[str, Any],
+) -> Any:
+    """Resolve hole names and aliases to a hole identifier.
+
+    Examples:
+        "DDH001" -> 1
+
+    Args:
+        hole_value (Any): Hole identifier or alias.
+        attrs (Mapping[str, Any]): Dataset attributes that may contain
+            ``hole_num_to_name`` lookup mapping.
+
+    Returns:
+        Any: Hole identifier if it can be resolved, otherwise the
+            normalized input value.
+    """
+    value = _normalize_hole_value(hole_value)
+
+    mapping = attrs.get("hole_num_to_name", {})
+
+    reverse_mapping = {
+        str(hole_name): hole_num
+        for hole_num, hole_name in mapping.items()
+    }
+
+    if str(value) in reverse_mapping:
+        return reverse_mapping[str(value)]
+
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
