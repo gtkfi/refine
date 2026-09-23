@@ -123,6 +123,33 @@ When dealing with large multifile datasets with hundreds of `.hdr` files it is a
 vnswir_ds
 ```
 
+## Downhole composites
+
+For a flattened downhole dataset with a `pix` dimension, composite by a count
+of pixels or by real-depth windows (in the units of its `depth` coordinate):
+
+```python
+pixel_points = downhole_ds.downhole.composite(4)
+depth_intervals = downhole_ds.downhole.composite(
+  2.0, unit="depth", depth_output="interval"
+)
+depth_intervals.write.downhole_features("depth_intervals.csv")
+```
+
+Windows are made separately for each hole. Pixel mode uses consecutive pixels;
+depth mode uses half-open bins starting at each hole's first depth and omits empty
+bins. Point output has one `depth` coordinate per composite. Interval output has
+`from` and `to` coordinates instead: these are bin edges in depth mode, but the
+first and last sampled depths in pixel mode, not measured pixel boundaries.
+CSV export writes whichever depth representation is present.
+
+Missing depth is not estimated by default. Depth mode and interval output require
+real depths, while point pixel mode can run without them. To explicitly estimate
+per-pixel depths by spacing pixels evenly between the `hole_depths` attribute's
+start and end depths, pass `derive_depth=True` to `composite` or to
+`write.downhole_features`. This estimate may not reflect the actual depths of
+individual pixels.
+
 # Machine learning
 
 The classifier wrapper is available as `from refine.ml import HGBClassifier`.

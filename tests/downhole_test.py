@@ -9,6 +9,50 @@ SPATIAL_DIMS = ("box", "line", "sample")
 INTERVAL_IDS = np.array([20, 5, 100], dtype=np.uint32)
 
 
+def test_composite_depth_windows_and_interval_bounds() -> None:
+    ds = xr.Dataset(
+        {"value": ("pix", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])},
+        coords={
+            "pix": np.arange(6),
+            "hole": ("pix", [1, 1, 1, 1, 2, 2]),
+            "box": ("pix", [1, 1, 2, 2, 3, 3]),
+            "depth": ("pix", [0.0, 0.4, 1.8, 4.0, 10.0, 12.0]),
+        },
+        attrs={"correct_origin": True},
+    ).chunk({"pix": 2})
+
+    intervals = ds.downhole.composite(2.0, unit="depth", depth_output="interval")
+    np.testing.assert_allclose(intervals.value, [2.0, 4.0, 5.0, 6.0])
+    np.testing.assert_allclose(intervals["from"], [0.0, 4.0, 10.0, 12.0])
+    np.testing.assert_allclose(intervals["to"], [2.0, 6.0, 12.0, 14.0])
+    np.testing.assert_array_equal(intervals.hole, [1, 1, 2, 2])
+    np.testing.assert_array_equal(intervals.box, [1, 2, 3, 3])
+    assert "depth" not in intervals.coords
+
+    points = ds.downhole.composite(2.0, unit="depth")
+    np.testing.assert_allclose(points.depth, [1.0, 5.0, 11.0, 13.0])
+    pixel_intervals = ds.downhole.composite(2, depth_output="interval")
+    np.testing.assert_allclose(pixel_intervals["from"], [0.0, 1.8, 10.0])
+    np.testing.assert_allclose(pixel_intervals["to"], [0.4, 4.0, 12.0])
+
+
+def test_composite_depth_derivation_is_explicit() -> None:
+    ds = xr.Dataset(
+        {"value": ("pix", [1.0, 2.0])},
+        coords={"pix": [0, 1], "hole": ("pix", [1, 1])},
+        attrs={"correct_origin": True, "hole_depths": {1: (0.0, 10.0)}},
+    )
+
+    assert "depth" not in ds.downhole.composite(2).coords
+    with pytest.raises(ValueError, match="per-pixel depth"):
+        ds.downhole.composite(2.0, unit="depth")
+    with pytest.raises(ValueError, match="per-pixel depth"):
+        ds.downhole.composite(2, depth_output="interval")
+    np.testing.assert_allclose(ds.downhole.composite(2, derive_depth=True).depth, [5.0])
+    with pytest.raises(ValueError, match="positive integer"):
+        ds.downhole.composite(1.5)
+
+
 def _intervals() -> xr.Dataset:
     return xr.Dataset(
         {"interval_id": ("interval", INTERVAL_IDS)},

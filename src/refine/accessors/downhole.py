@@ -1,4 +1,5 @@
 from collections.abc import Hashable
+from typing import Literal
 
 import dask.array as da
 import numpy as np
@@ -44,6 +45,20 @@ def _coarsen_first_values(
     """
     first_values = np.asarray(values)[::length]
     return first_values[:output_size]
+
+
+def _pixel_interval_bounds(
+    source: xr.Dataset, composite: xr.Dataset, length: int
+) -> xr.Dataset:
+    """Use the first and last sampled depths in each pixel window."""
+    depths = np.asarray(source.depth.values, dtype=float)
+    if not np.isfinite(depths).all():
+        raise ValueError("Pixel interval output requires finite depth values.")
+    starts = np.arange(composite.sizes["pix"]) * length
+    ends = np.minimum(starts + length - 1, depths.size - 1)
+    return composite.drop_vars("depth").assign_coords(
+        {"from": ("pix", depths[starts]), "to": ("pix", depths[ends])}
+    )
 
 
 def _preprocess_for_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
@@ -163,69 +178,137 @@ class Downhole:
 
         return center_line_ds
 
-    def composite(self, length: int) -> xr.Dataset:
-        """Average consecutive downhole pixels into fixed-length composites.
+    def composite(
+        self,
+        length: int | float,
+        *,
+        unit: Literal["pixels", "depth"] = "pixels",
+        depth_output: Literal["point", "interval"] = "point",
+        derive_depth: bool = False,
+    ) -> xr.Dataset:
+        """Average downhole pixels in pixel-count or real-depth windows.
 
-        Coarsening is performed hole-by-hole when a per-pixel ``hole`` coordinate
-        exists so composite windows do not cross hole boundaries. Discrete
-        ``box`` coordinates are preserved by taking the first value from each
-        coarsened window. If no per-pixel hole coordinate exists, the entire
-        dataset is coarsened together. Short final windows are padded and
-        averaged with ``nanmean``.
+        Windows are made separately for each per-pixel ``hole`` when available.
+        Pixel windows follow input order and include a short final window.
+        Depth windows start at each hole's first depth, use half-open bounds,
+        and omit empty windows. Values use ``nanmean`` and ``box`` takes the
+        first value in each window.
 
         Args:
-            length (int): Composite length in pixels.
+            length: Positive window length (integer in pixel mode).
+            unit: ``"pixels"`` or ``"depth"`` in the units of ``depth``.
+            depth_output: ``"point"`` for one depth or ``"interval"`` for
+                ``from`` and ``to`` coordinates. Pixel interval bounds are
+                sampled depths; depth-window bounds are the bin edges.
+            derive_depth: Explicitly estimate missing pixel depths from
+                ``hole_depths`` before compositing.
 
         Returns:
             xr.Dataset: Composite dataset.
 
         Notes:
-            If real ``depth`` is missing, this method attempts to derive it from
-            ``hole_depths``. If derivation fails, compositing still proceeds.
+            Point depths in depth mode are bin midpoints; in pixel mode they
+            are the mean pixel depth. Depth mode requires finite nondecreasing
+            depths within each hole.
         """
         ds = self._obj
 
-        if "depth" not in ds.coords:
-            try:
-                ds = ensure_real_depth_coord(ds)
-            except ValueError:
-                # Composite can be computed without real depth; strict consumers
-                # (for example CSV writer) will handle missing depth later.
-                pass
+        if unit not in ("pixels", "depth"):
+            raise ValueError("unit must be 'pixels' or 'depth'.")
+        if depth_output not in ("point", "interval"):
+            raise ValueError("depth_output must be 'point' or 'interval'.")
+        if (
+            not isinstance(length, (int, float, np.integer, np.floating))
+            or isinstance(length, (bool, np.bool_))
+            or not np.isfinite(length)
+            or length <= 0
+        ):
+            raise ValueError("length must be a positive finite number.")
+        if unit == "pixels" and (not isinstance(length, (int, np.integer))):
+            raise ValueError("Pixel length must be a positive integer.")
+        pixel_length = int(length) if unit == "pixels" else None
+
+        if derive_depth and "depth" not in ds.coords:
+            ds = ensure_real_depth_coord(ds)
+
+        if (unit == "depth" or depth_output == "interval") and (
+            "depth" not in ds.coords or ds.depth.dims != ("pix",)
+        ):
+            raise ValueError(
+                "Real-depth windows or interval output require a per-pixel depth coordinate."
+            )
 
         if "hole" not in ds.coords or ds.coords["hole"].dims != ("pix",):
-            return ds.coarsen(pix=length, boundary="pad").reduce(np.nanmean)
-
-        hole_values = np.asarray(ds.hole.values)
-        sorted_idx = np.argsort(hole_values, kind="mergesort")
-        sorted_holes = hole_values[sorted_idx]
-        split_at = np.flatnonzero(sorted_holes[1:] != sorted_holes[:-1]) + 1
-        grouped_idx = np.split(sorted_idx, split_at)
-        grouped_idx.sort(key=lambda idx: int(idx.min()))
+            if unit == "pixels":
+                assert pixel_length is not None
+                result = ds.coarsen(pix=pixel_length, boundary="pad").reduce(np.nanmean)
+                if depth_output == "interval":
+                    result = _pixel_interval_bounds(ds, result, pixel_length)
+                return result
+            grouped_idx = [np.arange(ds.sizes["pix"])]
+            hole_values = None
+        else:
+            hole_values = np.asarray(ds.hole.values)
+            sorted_idx = np.argsort(hole_values, kind="mergesort")
+            sorted_holes = hole_values[sorted_idx]
+            split_at = np.flatnonzero(sorted_holes[1:] != sorted_holes[:-1]) + 1
+            grouped_idx = np.split(sorted_idx, split_at)
+            grouped_idx.sort(key=lambda idx: int(idx.min()))
 
         grouped: list[xr.Dataset] = []
 
         for idx in grouped_idx:
-            hole_value = hole_values[idx[0]]
             hole_ds = ds.isel(pix=idx)
-            hole_composite = hole_ds.coarsen(pix=length, boundary="pad").reduce(
-                np.nanmean
-            )
-
-            if "pix" in hole_composite.dims:
+            if unit == "pixels":
+                assert pixel_length is not None
+                hole_composite = hole_ds.coarsen(
+                    pix=pixel_length, boundary="pad"
+                ).reduce(np.nanmean)
                 out_size = hole_composite.sizes["pix"]
-                hole_coord = np.repeat(hole_value, out_size)
+                hole_coord = np.repeat(hole_ds.hole.values[0], out_size)
                 hole_composite = hole_composite.assign_coords(hole=("pix", hole_coord))
 
                 if "box" in hole_ds.coords and hole_ds.coords["box"].dims == ("pix",):
                     box_values = _coarsen_first_values(
-                        hole_ds.box.values, length, out_size
+                        hole_ds.box.values, pixel_length, out_size
                     )
                     hole_composite = hole_composite.assign_coords(
                         box=("pix", box_values)
                     )
+                if depth_output == "interval":
+                    hole_composite = _pixel_interval_bounds(
+                        hole_ds, hole_composite, pixel_length
+                    )
+                grouped.append(hole_composite)
+                continue
 
-            grouped.append(hole_composite)
+            depths = np.asarray(hole_ds.depth.values, dtype=float)
+            if not np.isfinite(depths).all() or (np.diff(depths) < 0).any():
+                raise ValueError(
+                    "Depth must be finite and nondecreasing within each hole."
+                )
+            bin_ids = np.floor((depths - depths[0]) / length).astype(np.int64)
+            for bin_id in np.unique(bin_ids):
+                window_ds = hole_ds.isel(pix=np.flatnonzero(bin_ids == bin_id))
+                window = window_ds.coarsen(
+                    pix=window_ds.sizes["pix"], boundary="pad"
+                ).reduce(np.nanmean)
+                if hole_values is not None:
+                    window = window.assign_coords(hole=("pix", [hole_values[idx[0]]]))
+                if "box" in window_ds.coords and window_ds.box.dims == ("pix",):
+                    window = window.assign_coords(
+                        box=("pix", [window_ds.box.values[0]])
+                    )
+
+                start = depths[0] + bin_id * length
+                end = start + length
+                if depth_output == "point":
+                    window = window.assign_coords(depth=("pix", [(start + end) / 2]))
+                else:
+                    window = window.drop_vars("depth").assign_coords(
+                        {"from": ("pix", [start]), "to": ("pix", [end])}
+                    )
+                grouped.append(window)
 
         return xr.concat(grouped, dim="pix")
 
