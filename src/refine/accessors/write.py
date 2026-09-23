@@ -7,7 +7,7 @@ import rasterio
 import xarray as xr
 from rasterio.errors import NotGeoreferencedWarning
 
-from refine.accessors.downhole import ensure_real_depth_coord
+from refine.downhole.depth import ensure_real_depth_coord
 from refine.holes import hole_display_names
 
 warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
@@ -88,23 +88,26 @@ def _validate_downhole_feature_inputs(ds: xr.Dataset) -> None:
         )
 
     if "spectral_features" not in ds.data_vars:
-        raise ValueError("Saving downhole features as csv requires 'spectral_features' data variable")
+        raise ValueError(
+            "Saving downhole features as csv requires 'spectral_features' data variable"
+        )
 
 
-def _get_row_chunks(ds: xr.Dataset) -> tuple:
+def _get_row_chunks(ds: xr.Dataset, depth_name: str) -> tuple:
     """Get row-wise chunking to align exported columns by ``pix``.
 
     Args:
         ds (xr.Dataset): Dataset with depth values on ``pix``.
+        depth_name: Name of the point or interval depth coordinate.
 
     Returns:
         tuple: Chunk sizes for the row axis.
 
     Notes:
-        Chunking is taken from ``depth`` so all exported columns share identical
-        partitioning by row.
+        Chunking is taken from the depth coordinate so all exported columns
+        share identical partitioning by row.
     """
-    depth_data = ds.depth.data
+    depth_data = ds.coords[depth_name].data
     if hasattr(depth_data, "chunks"):
         return depth_data.chunks[0]
     return (ds.sizes["pix"],)
@@ -170,44 +173,68 @@ class WriteDataset:
     def __init__(self, ds: xr.Dataset) -> None:
         self._obj = ds
 
-    def downhole_features(self, filepath: str) -> None:
+    def downhole_features(self, filepath: str, *, derive_depth: bool = False) -> None:
         """Write flattened downhole absorption features to a single CSV file.
 
-        The output contains ``hole``, ``corebox``, ``depth`` and feature columns.
+        The output contains ``hole``, ``corebox``, point ``depth`` or interval
+        ``from`` and ``to``, and feature columns.
         Hole labels are rendered using alias mapping when ``hole_num_to_name``
         exists in dataset attributes.
 
         Args:
             filepath (str): Output filepath for the CSV file.
+            derive_depth: Estimate missing point depths from ``hole_depths``
+                only when explicitly requested.
 
         Raises:
             ValueError: If required flattened downhole fields are missing.
-            ValueError: If real depth values cannot be resolved from coordinates
-                or ``hole_depths`` attributes.
+            ValueError: If neither point nor interval depths are present, or
+                if the depth representation is incomplete or ambiguous.
         """
         ds = self._obj
 
         _validate_downhole_feature_inputs(ds)
 
-        try:
-            ds = ensure_real_depth_coord(ds)
-        except ValueError as err:
+        has_depth = "depth" in ds.coords
+        has_from = "from" in ds.coords
+        has_to = "to" in ds.coords
+        if has_from != has_to or (has_depth and has_from):
             raise ValueError(
-                "Saving downhole features as csv requires real depth information. "
-                f"{err}"
-            ) from err
+                "Saving downhole features as csv requires either 'depth' or "
+                "both 'from' and 'to' coordinates, not both representations."
+            )
+        if not has_depth and not has_from:
+            if not derive_depth:
+                raise ValueError(
+                    "Saving downhole features as csv requires real depth information "
+                    "('depth' or 'from' and 'to'); pass derive_depth=True to "
+                    "estimate depth from 'hole_depths'."
+                )
+            try:
+                ds = ensure_real_depth_coord(ds)
+            except ValueError as err:
+                raise ValueError(
+                    "Saving downhole features as csv requires real depth information. "
+                    f"{err}"
+                ) from err
 
-        row_chunks = _get_row_chunks(ds)
-        depth_data = ds.depth.data
+        depth_names = ["depth"] if "depth" in ds.coords else ["from", "to"]
+        if any(ds.coords[name].dims != ("pix",) for name in depth_names):
+            raise ValueError("Depth coordinates must be defined on 'pix'.")
+
+        row_chunks = _get_row_chunks(ds, depth_names[0])
         hole_values_raw = ds.hole.values
         corebox_values = _resolve_corebox_values(ds)
 
         corebox_arr = da.asarray(corebox_values, chunks=row_chunks)
-        depth_arr = da.asarray(depth_data, chunks=row_chunks)
+        depth_arrays = [
+            da.asarray(ds.coords[name].data, chunks=row_chunks)[:, None]
+            for name in depth_names
+        ]
         arr, feature_colnames = _build_feature_matrix(ds)
-        colnames = ["corebox", "depth", *feature_colnames]
+        colnames = ["corebox", *depth_names, *feature_colnames]
 
-        matrix = da.hstack([corebox_arr[:, None], depth_arr[:, None], arr])
+        matrix = da.hstack([corebox_arr[:, None], *depth_arrays, arr])
 
         df = dd.from_dask_array(matrix, columns=colnames)
         df["corebox"] = df["corebox"].astype("int64")
