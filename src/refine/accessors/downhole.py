@@ -1,163 +1,34 @@
-from collections.abc import Mapping
+from collections.abc import Hashable
 
+import dask.array as da
 import numpy as np
 import xarray as xr
 from numpy.typing import NDArray
 
-
-def _resolve_hole_depth_bounds(
-    hole_depths: Mapping[object, object], hole_value: object
-) -> tuple[float, float]:
-    """Resolve numeric depth bounds for a hole from ``hole_depths`` mapping.
-
-    Lookup is tolerant to common key representations so callers can provide hole
-    values as integers, float-like integers, or strings. For example, hole value
-    ``1`` can match keys ``1`` or ``"1"``.
-
-    Args:
-        hole_depths (Mapping[object, object]): Mapping from hole id to
-            ``(start_depth, end_depth)`` tuple.
-        hole_value (object): Hole identifier to resolve.
-
-    Raises:
-        ValueError: If no matching hole exists in ``hole_depths``.
-        ValueError: If mapping value is not a 2-item tuple/list.
-        ValueError: If mapped depth bounds are not numeric.
-
-    Returns:
-        tuple[float, float]: ``(start_depth, end_depth)`` as floats.
-    """
-    value = hole_value.item() if isinstance(hole_value, np.generic) else hole_value
-
-    keys = [value]
-    if isinstance(value, (int, np.integer)):
-        keys.append(str(int(value)))
-    elif isinstance(value, float) and value.is_integer():
-        keys.extend([int(value), str(int(value))])
-    elif isinstance(value, str):
-        stripped = value.strip()
-        keys.append(stripped)
-        if stripped.isdigit():
-            keys.append(int(stripped))
-
-    bounds = None
-    for key in keys:
-        if key in hole_depths:
-            bounds = hole_depths[key]
-            break
-
-    if bounds is None:
-        raise ValueError(f"No depth bounds found for hole={value!r} in 'hole_depths'.")
-
-    if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
-        raise ValueError(
-            "Invalid depth bounds in 'hole_depths': expected (start_depth, end_depth)."
-        )
-
-    start_depth, end_depth = bounds
-    if not isinstance(start_depth, (int, float)) or not isinstance(
-        end_depth, (int, float)
-    ):
-        raise ValueError(
-            "Invalid depth bounds in 'hole_depths': depth values must be numeric."
-        )
-
-    return float(start_depth), float(end_depth)
+from refine.downhole.depth import compute_depth as compute_depth
+from refine.downhole.depth import ensure_real_depth_coord
+from refine.downhole.intervals import (
+    _attach_interval_metadata,
+    _composite_one_variable,
+    _flatten_interval_mask,
+    _interval_hole_ids,
+    _interval_mask_for_hole,
+    _real_depth_for_interval_mask,
+    _requested_composite_variables,
+    _validate_interval_definitions,
+)
+from refine.downhole.intervals import (
+    _compute_interval_means as _compute_interval_means,
+)
 
 
-def compute_depth(da: xr.DataArray) -> NDArray[np.float64]:
-    """Computes real depth values for flattened downhole data.
+def _coarsen_first_values(
+    values: NDArray[np.generic], length: int, output_size: int
+) -> NDArray:
+    """Carry discrete pixel labels through a fixed-length coarsening.
 
-    Uses `depth` coordinate when available. Otherwise derives depth from
-    `hole_depths` attributes using a single hole id from `hole` coordinate.
-
-    Args:
-        da (xr.DataArray): Flattened downhole data with `pix` and `hole` information.
-
-    Raises:
-        ValueError: If depth information cannot be resolved.
-
-    Returns:
-        NDArray[np.float64]: Real depth values aligned with `pix`.
-    """
-    if "depth" in da.coords:
-        return da.depth.values
-
-    if "hole" not in da.coords:
-        raise ValueError("Depth information not available: missing 'hole' coordinate.")
-
-    hole_depths = da.attrs.get("hole_depths")
-    if not isinstance(hole_depths, Mapping):
-        raise ValueError(
-            "Depth information not available: missing 'hole_depths' attribute."
-        )
-
-    hole_values = np.asarray(da.hole.values)
-    if hole_values.size == 0:
-        raise ValueError("Depth information not available: empty 'hole' coordinate.")
-
-    unique_holes = np.unique(hole_values)
-    if unique_holes.size != 1:
-        raise ValueError(
-            "Depth derivation from 'hole_depths' requires data from exactly one hole."
-        )
-
-    start_depth, end_depth = _resolve_hole_depth_bounds(hole_depths, unique_holes[0])
-    return np.linspace(start_depth, end_depth, da.size)
-
-
-def ensure_real_depth_coord(ds: xr.Dataset) -> xr.Dataset:
-    """Ensures flattened downhole dataset has a real-depth coordinate.
-
-    Args:
-        ds (xr.Dataset): Flattened dataset containing `pix` and `hole`.
-
-    Raises:
-        ValueError: If depth coordinate cannot be resolved.
-
-    Returns:
-        xr.Dataset: Dataset with `depth` coordinate on `pix`.
-
-    Notes:
-        When ``depth`` is missing, values are generated per hole using linear
-        interpolation between per-hole bounds in ``hole_depths``.
-    """
-    if "depth" in ds.coords:
-        return ds
-
-    if "pix" not in ds.dims:
-        raise ValueError("Depth information not available: missing 'pix' dimension.")
-
-    if "hole" not in ds.coords:
-        raise ValueError("Depth information not available: missing 'hole' coordinate.")
-
-    if ds.coords["hole"].dims != ("pix",):
-        raise ValueError(
-            "Depth information not available: 'hole' coordinate must be defined on 'pix'."
-        )
-
-    hole_depths = ds.attrs.get("hole_depths")
-    if not isinstance(hole_depths, Mapping):
-        raise ValueError(
-            "Depth information not available: missing 'hole_depths' attribute."
-        )
-
-    hole_values = np.asarray(ds.hole.values)
-    depth_values = np.full(ds.sizes["pix"], np.nan, dtype=np.float64)
-
-    for hole_value in dict.fromkeys(hole_values.tolist()):
-        mask = hole_values == hole_value
-        pix_count = int(mask.sum())
-        if pix_count == 0:
-            continue
-        start_depth, end_depth = _resolve_hole_depth_bounds(hole_depths, hole_value)
-        depth_values[mask] = np.linspace(start_depth, end_depth, pix_count)
-
-    return ds.assign_coords(depth=("pix", depth_values))
-
-
-def _coarsen_first_values(values: NDArray[np.generic], length: int, output_size: int) -> NDArray:
-    """Select the leading value from each fixed-length coarsening window.
+    Select the first label of each window instead of averaging identifiers;
+    trim the selection to the number of output windows.
 
     Args:
         values (NDArray[np.generic]): Input values aligned with ``pix``.
@@ -176,11 +47,11 @@ def _coarsen_first_values(values: NDArray[np.generic], length: int, output_size:
 
 
 def _preprocess_for_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
-    """Prepare dataset for centerline extraction and flattening.
+    """Prepare core-box data for centerline extraction.
 
-    This helper ensures required masks exist, computes real depth mask when
-    start/end depths are available, stores filename metadata in attributes, and
-    drops intermediate variables not needed in the exported centerline dataset.
+    Compute missing centerline and pixel-depth masks, and real depths when
+    start/end coordinates exist. Move per-box filenames to a dataset attribute
+    keyed by box, then drop extraction-only fields before stacking pixels.
 
     Args:
         ds (xr.Dataset): Input dataset.
@@ -222,11 +93,11 @@ def _preprocess_for_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
 
 
 def _postprocess_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
-    """Finalize flattened centerline dataset for downstream accessors.
+    """Turn selected centerline pixels into an accessor-friendly dataset.
 
-    Converts depth data variables to coordinates, drops extraction-only fields,
-    propagates dataset-level attributes to data variables, and resets stacked
-    indices to plain coordinates.
+    Remove the selection mask, expose real and pixel depths as coordinates,
+    propagate dataset attributes to the remaining data variables, and replace
+    the stacked ``pix`` index with plain coordinates without line/sample IDs.
 
     Args:
         ds (xr.Dataset): Flattened centerline dataset.
@@ -252,6 +123,14 @@ def _postprocess_centerline_ds(ds: xr.Dataset) -> xr.Dataset:
 @xr.register_dataset_accessor("downhole")
 class Downhole:
     def __init__(self, ds: xr.Dataset) -> None:
+        """Store the dataset in the orientation required by downhole methods.
+
+        Datasets without ``correct_origin`` are oriented through the core
+        accessor before subsequent extraction or compositing.
+
+        Args:
+            ds: Source dataset; reoriented unless ``correct_origin`` is set.
+        """
         if not ds.attrs.get("correct_origin", False):
             ds = ds.core.orient_ds()
             self._obj = ds
@@ -259,11 +138,13 @@ class Downhole:
             self._obj = ds
 
     def extract_centerline(self) -> xr.Dataset:
-        """Extract centerline pixels into a flattened downhole dataset.
+        """Select one-dimensional centerline data from core-box images.
 
-        The method stacks ``(box, sample, line)`` into ``pix``, selects pixels
-        where ``centerline_mask`` is true, sorts rows by box and pixel depth,
-        then postprocesses the result into accessor-friendly flattened form.
+        Missing centerline and pixel-depth masks are computed first; real depth
+        is computed when start and end depth coordinates are available. The
+        method stacks ``(box, sample, line)`` into ``pix``, selects pixels where
+        ``centerline_mask`` is true, sorts them by box and pixel depth, and
+        exposes the depth masks as coordinates when present.
 
         Returns:
             xr.Dataset: Dataset with data from the centerline pixels.
@@ -283,12 +164,14 @@ class Downhole:
         return center_line_ds
 
     def composite(self, length: int) -> xr.Dataset:
-        """Coarsen flattened downhole data by averaging over fixed pixel windows.
+        """Average consecutive downhole pixels into fixed-length composites.
 
         Coarsening is performed hole-by-hole when a per-pixel ``hole`` coordinate
         exists so composite windows do not cross hole boundaries. Discrete
         ``box`` coordinates are preserved by taking the first value from each
-        coarsened window.
+        coarsened window. If no per-pixel hole coordinate exists, the entire
+        dataset is coarsened together. Short final windows are padded and
+        averaged with ``nanmean``.
 
         Args:
             length (int): Composite length in pixels.
@@ -325,7 +208,9 @@ class Downhole:
         for idx in grouped_idx:
             hole_value = hole_values[idx[0]]
             hole_ds = ds.isel(pix=idx)
-            hole_composite = hole_ds.coarsen(pix=length, boundary="pad").reduce(np.nanmean)
+            hole_composite = hole_ds.coarsen(pix=length, boundary="pad").reduce(
+                np.nanmean
+            )
 
             if "pix" in hole_composite.dims:
                 out_size = hole_composite.sizes["pix"]
@@ -333,9 +218,212 @@ class Downhole:
                 hole_composite = hole_composite.assign_coords(hole=("pix", hole_coord))
 
                 if "box" in hole_ds.coords and hole_ds.coords["box"].dims == ("pix",):
-                    box_values = _coarsen_first_values(hole_ds.box.values, length, out_size)
-                    hole_composite = hole_composite.assign_coords(box=("pix", box_values))
+                    box_values = _coarsen_first_values(
+                        hole_ds.box.values, length, out_size
+                    )
+                    hole_composite = hole_composite.assign_coords(
+                        box=("pix", box_values)
+                    )
 
             grouped.append(hole_composite)
 
         return xr.concat(grouped, dim="pix")
+
+    def compute_interval_id_mask(
+        self,
+        intervals: xr.Dataset,
+    ) -> xr.Dataset:
+        """Label core-box pixels with the assay interval at each real depth.
+
+        Validate interval definitions, compute real depths if needed, and
+        process each drill hole against only its own intervals. Dask maps each
+        depth chunk lazily; the combined mask is restored to the input box
+        order and added as ``interval_id`` without dropping existing fields.
+
+        Args:
+            intervals (xr.Dataset): Interval definitions containing ``hole``,
+                ``interval_id``, ``from``, and ``to`` on the ``interval``
+                dimension.
+
+        Raises:
+            ValueError: If required interval variables are missing.
+            ValueError: If interval variables are not defined on ``interval``.
+            ValueError: If ``depth_mask_real`` cannot be computed.
+            ValueError: If the dataset does not contain a box-level ``hole``
+                coordinate.
+            ValueError: If hole identifiers are missing.
+            ValueError: If interval identifiers are invalid or not unique.
+            ValueError: If no intervals are available for a hole.
+            ValueError: If interval bounds are invalid or overlapping.
+
+        Returns:
+            xr.Dataset: Dataset containing the Dask-backed ``interval_id``
+                data variable.
+
+        Notes:
+            Interval identifiers must be globally unique across all holes. Zero is
+            reserved for depths outside the requested intervals or without a
+            finite real depth.
+
+            Intervals use half-open bounds, meaning
+            ``from <= depth < to``.
+        """
+        ds = self._obj
+        _validate_interval_definitions(intervals)
+        ds, depth = _real_depth_for_interval_mask(ds)
+        hole_values, interval_holes = _interval_hole_ids(ds, intervals)
+
+        hole_masks: list[xr.DataArray] = []
+
+        for hole_value in dict.fromkeys(hole_values.tolist()):
+            box_idx = np.flatnonzero(hole_values == hole_value)
+
+            interval_idx = np.flatnonzero(interval_holes == hole_value)
+
+            if interval_idx.size == 0:
+                raise ValueError(f"No intervals found for hole={hole_value!r}.")
+
+            hole_mask = _interval_mask_for_hole(
+                depth.isel(box=box_idx),
+                intervals.isel(interval=interval_idx),
+                hole_value,
+            )
+            hole_masks.append(hole_mask)
+
+        interval_mask = xr.concat(
+            hole_masks,
+            dim="box",
+        )
+
+        interval_mask = interval_mask.sel(box=ds.coords["box"])
+
+        output = ds.copy()
+        output["interval_id"] = interval_mask
+
+        return output
+
+    def interval_composite(
+        self,
+        intervals: xr.Dataset,
+        data_vars: str | list[str],
+    ) -> xr.Dataset:
+        """Average selected core-box variables within assay depth intervals.
+
+        A fresh interval mask is computed from the provided interval definitions
+        on every call. The temporary mask is used for compositing but is not
+        included in the returned composite dataset.
+
+        Numerical reduction is performed directly with Dask. The spatial
+        dimensions ``box``, ``line``, and ``sample`` are reduced, while every
+        other dimension is preserved in its original relative order. Variables
+        containing only spatial dimensions produce interval-only outputs.
+
+        Args:
+            intervals (xr.Dataset): Interval definitions containing ``hole``,
+                ``interval_id``, ``from``, and ``to`` on the ``interval``
+                dimension.
+            data_vars (str | list[str]): Name or names of variables to
+                composite. Each variable must contain ``box``, ``line``, and
+                ``sample``; any other dimensions are preserved.
+
+        Raises:
+            ValueError: If no data variables are requested.
+            ValueError: If requested data variable names are duplicated.
+            ValueError: If a requested name conflicts with a generated count.
+            ValueError: If a requested data variable is missing.
+            ValueError: If a requested variable lacks a spatial dimension.
+            ValueError: If the interval mask has unsupported dimensions.
+            ValueError: If requested variables have incompatible coordinates
+                for a shared preserved dimension.
+
+        Returns:
+            xr.Dataset: One mean and ``<variable>_valid_count`` per requested
+                variable, plus a shared ``pixel_count`` and interval metadata.
+                Means and valid counts have an ``interval`` dimension followed
+                by the source variable's non-spatial dimensions.
+
+        Notes:
+            Interval identifiers must be globally unique across all holes.
+            Zero is reserved for pixels outside the requested intervals.
+
+            Intervals use half-open bounds, meaning
+            ``from <= depth < to``.
+
+            NaN and infinite values are excluded from interval means.
+
+            For each requested variable, ``<variable>_valid_count`` contains
+            the number of finite values contributing to every output element.
+
+            ``pixel_count`` contains the total number of pixels geometrically
+            assigned to each interval, regardless of feature-value validity.
+
+            Interval-level metadata remains a coordinate or data variable as
+            supplied by ``intervals``. Requested names cannot overlap generated
+            count names.
+
+            The returned variables remain Dask-backed until ``compute()`` or
+            another operation requiring evaluation is called.
+        """
+        ds = self._obj
+        variable_names = _requested_composite_variables(ds, data_vars)
+
+        # Compute a fresh interval mask using the supplied intervals.
+        # The returned dataset is temporary and exists only inside this method.
+        masked_ds = self.compute_interval_id_mask(intervals)
+
+        mask_data, spatial_shape = _flatten_interval_mask(masked_ds["interval_id"])
+
+        interval_ids = np.asarray(
+            intervals["interval_id"].values,
+            dtype=np.uint32,
+        )
+
+        if "interval" in intervals.coords:
+            interval_coordinate = intervals.coords["interval"].values
+        else:
+            interval_coordinate = np.arange(
+                interval_ids.size,
+                dtype=np.int64,
+            )
+
+        output_variables: dict[str, xr.DataArray] = {}
+
+        pixel_count_array: da.Array | None = None
+        preserved_coordinates: dict[Hashable, np.ndarray] = {}
+
+        for name in variable_names:
+            composite, valid_count, current_pixel_counts = _composite_one_variable(
+                ds[name],
+                name,
+                mask_data,
+                interval_ids,
+                interval_coordinate,
+                spatial_shape,
+                preserved_coordinates,
+            )
+
+            output_variables[name] = composite
+            output_variables[f"{name}_valid_count"] = valid_count
+
+            if pixel_count_array is None:
+                pixel_count_array = current_pixel_counts
+
+        if pixel_count_array is None:
+            raise ValueError("No interval composites were created.")
+
+        output_variables["pixel_count"] = xr.DataArray(
+            pixel_count_array,
+            dims=("interval",),
+            coords={
+                "interval": interval_coordinate,
+            },
+            name="pixel_count",
+            attrs={
+                "long_name": ("Number of pixels assigned to the assay interval"),
+                "unassigned_interval_id": 0,
+            },
+        )
+
+        return _attach_interval_metadata(
+            xr.Dataset(data_vars=output_variables), intervals
+        )
