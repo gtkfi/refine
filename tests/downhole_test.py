@@ -36,6 +36,32 @@ def test_composite_depth_windows_and_interval_bounds() -> None:
     np.testing.assert_allclose(pixel_intervals["to"], [0.4, 4.0, 12.0])
 
 
+def test_composite_after_centerline_extraction_with_loader_metadata() -> None:
+    ds = xr.Dataset(
+        {
+            "value": (("box", "line", "sample"), [[[1.0], [2.0]]]),
+            "centerline_mask": (("box", "line", "sample"), [[[True], [True]]]),
+            "depth_mask_px": (("box", "line", "sample"), [[[1], [2]]]),
+            "depth_mask_real": (("box", "line", "sample"), [[[0.0], [0.1]]]),
+        },
+        coords={
+            "box": [1],
+            "line": [0, 1],
+            "sample": [0],
+            "hole": ("box", [1]),
+            "fname": ("box", ["box"]),
+        },
+        attrs={"correct_origin": True, "shallow_end": "top"},
+    )
+
+    centerline = ds.downhole.extract_centerline()
+    composite = centerline.downhole.composite(0.2, unit="depth").compute()
+
+    np.testing.assert_allclose(composite.value, [1.5])
+    assert "shallow_end" not in centerline.coords
+    assert centerline.attrs["shallow_end"] == "top"
+
+
 def test_composite_depth_derivation_is_explicit() -> None:
     ds = xr.Dataset(
         {"value": ("pix", [1.0, 2.0])},

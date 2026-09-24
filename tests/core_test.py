@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from refine.accessors.core import (
     _compute_depth_mask_px,
@@ -10,6 +11,46 @@ from refine.accessors.core import (
     _detect_core_slot,
     _label_core_slot,
 )
+
+
+@pytest.mark.parametrize(
+    "image, shallow_end",
+    [
+        (lambda data: np.fliplr(data), "top"),
+        (lambda data: np.flipud(data), "bottom"),
+        (lambda data: data.T, "top"),
+        (lambda data: np.flipud(np.fliplr(data.T)), "bottom"),
+    ],
+)
+def test_orient_ds_preserves_pixel_and_depth_order(image, shallow_end):
+    expected = np.arange(8).reshape(4, 2)
+    slots = np.tile([1, 2], (4, 1)).astype(np.uint8)
+    source = image(expected)
+    ds = xr.Dataset(
+        {
+            "reflectance": (("box", "line", "sample"), source[None]),
+            "core_slot_mask": (("box", "line", "sample"), image(slots)[None]),
+        },
+        coords={
+            "box": [1],
+            "line": range(source.shape[0]),
+            "sample": range(source.shape[1]),
+        },
+    )
+
+    oriented = ds.core.orient_ds(shallow_end=shallow_end)
+
+    np.testing.assert_array_equal(oriented.reflectance.values[0], expected)
+    np.testing.assert_array_equal(oriented.core_slot_mask.values[0], slots)
+    np.testing.assert_array_equal(
+        oriented.core.compute_px_depth_mask().depth_mask_px.values[0],
+        np.array([[1, 5], [2, 6], [3, 7], [4, 8]]),
+    )
+    np.testing.assert_array_equal(
+        oriented.core.orient_ds().reflectance.values[0], expected
+    )
+    assert oriented.attrs["correct_origin"] is True
+    assert "correct_origin" not in ds.attrs
 
 
 def generate_mask(
