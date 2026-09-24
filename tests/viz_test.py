@@ -50,6 +50,29 @@ def test_downhole_plot_title_uses_hole_alias():
     assert fig.axes[0].get_title().startswith("Hole: DDH1")
 
 
+@pytest.mark.parametrize(
+    "kwargs, expected_label",
+    [({}, "Depth (m)"), ({"depth_unit": "ft"}, "Depth (ft)")],
+)
+def test_downhole_depth_unit_labels_without_converting_depth(kwargs, expected_label):
+    data = xr.DataArray(
+        np.array([1.0, 2.0, 3.0]),
+        dims=("pix",),
+        coords={
+            "pix": [0, 1, 2],
+            "hole": ("pix", [1, 1, 1]),
+            "box": ("pix", [1, 1, 2]),
+            "depth": ("pix", [10.0, 11.0, 12.0]),
+        },
+        name="spectral_features",
+    )
+
+    figure = data.viz.downhole(**kwargs)
+
+    assert figure.axes[0].get_xlabel() == expected_label
+    np.testing.assert_array_equal(figure.axes[0].lines[0].get_xdata(), data.depth.values)
+
+
 @pytest.mark.parametrize("metric", ["strength", "position", None])
 @pytest.mark.parametrize(
     "feature_type, strength_definition",
