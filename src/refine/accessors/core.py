@@ -23,8 +23,8 @@ def _flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
     return flipped_ds
 
 
-def _orient_ds(ds: xr.Dataset) -> xr.Dataset:
-    """Orients corebox based on start depth location of the box.
+def _orient_ds(ds: xr.Dataset, shallow_end: str | None = None) -> xr.Dataset:
+    """Orient a core box so its first run starts at the upper left and runs down.
 
     Orients core box so that start depth location (corner of the corebox) sits
     in the origin when corebox is displayed with the standard computer graphics convention
@@ -32,16 +32,36 @@ def _orient_ds(ds: xr.Dataset) -> xr.Dataset:
 
     Args:
         ds (xr.Dataset): Dataset to orient.
+        shallow_end (str | None): Override the stored shallow-end location.
+            By default "top" means upper left for a horizontal image and upper
+            right for a vertical image.
 
     Returns:
         xr.Dataset: Dataset where origin corresponds to start depth location.
     """
-    box_orientation = "vertical" if ds.line.max() > ds.sample.max() else "horizontal"
+    if ds.attrs.get("correct_origin", False):
+        return ds
+
+    if shallow_end is None:
+        shallow_end = ds.attrs.get("shallow_end", "top")
+    if shallow_end not in ("top", "bottom"):
+        raise ValueError("shallow_end must be 'top' or 'bottom'")
+
+    box_orientation = (
+        "vertical" if ds.sizes["line"] > ds.sizes["sample"] else "horizontal"
+    )
 
     if box_orientation == "horizontal":
+        if shallow_end == "bottom":
+            ds = _flip_dim(_flip_dim(ds, "line"), "sample")
+        ds = (
+            ds.rename({"line": "_line"})
+            .rename({"sample": "line"})
+            .rename({"_line": "sample"})
+        )
         ds = ds.transpose("box", "line", "sample", ..., missing_dims="ignore")
     else:
-        ds = _flip_dim(ds, "sample")
+        ds = _flip_dim(ds, "sample" if shallow_end == "top" else "line")
 
     ds = ds.assign_attrs(correct_origin=True)
 
@@ -365,6 +385,7 @@ def _compute_mean_by_depth(depth_mask_px: NDArray[np.uint32], feature: NDArray) 
 @xr.register_dataset_accessor("core")
 class Core:
     def __init__(self, ds: xr.Dataset) -> None:
+        self._source = ds
         if not ds.attrs.get("correct_origin", False):
             self._obj = _orient_ds(ds)
         else:
@@ -691,16 +712,21 @@ class Core:
 
         return ds
 
-    def orient_ds(self) -> xr.Dataset:
+    def orient_ds(self, shallow_end: str | None = None) -> xr.Dataset:
         """Orients corebox based on start depth location of the box.
 
         Orients core box so that start depth location (corner of the corebox) sits
         in the origin when corebox is displayed with the standard computer graphics convention
         where image origin is on the upper-left corner.
 
+        Args:
+            shallow_end (str | None): Override the stored shallow-end location.
+                By default "top" means upper left for a horizontal image and
+                upper right for a vertical image.
+
         Returns:
             xr.Dataset: Dataset where origin corresponds to start depth location.
         """
-        ds = self._obj
-        oriented_ds = _orient_ds(ds)
+        ds = self._source
+        oriented_ds = _orient_ds(ds, shallow_end=shallow_end)
         return oriented_ds
