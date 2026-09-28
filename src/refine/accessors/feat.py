@@ -1,13 +1,13 @@
 from itertools import chain
 from pathlib import Path
-from typing import Iterable, Tuple
+from typing import Iterable, Tuple, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import xarray as xr
 from matplotlib.colors import ListedColormap
-from matplotlib.pyplot import Figure
+from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
 reference_features_path = (
@@ -114,7 +114,7 @@ def _feature_association_matrix(
             key = row.feature
         else:
             raise KeyError("duplicate features (keys) in feature_csv")
-        for association in row.association.split(","):
+        for association in cast(str, row.association).split(","):
             value = association.strip()
             if key not in feature_dict:
                 feature_dict[key] = [value]
@@ -181,7 +181,7 @@ class Feature:
         x_edges = np.arange(n_cols + 1) - 0.5
 
         fig, ax = plt.subplots(figsize=(9, 7))
-        mesh = ax.pcolormesh(
+        ax.pcolormesh(
             x_edges,
             y_edges,
             arr,
@@ -263,8 +263,8 @@ class Feature:
                 )
 
                 computed_features.append(da)
-                feature_ids.append(feature.feature)
-                feature_associations.append(feature.association)
+                feature_ids.append(cast(int, feature.feature))
+                feature_associations.append(cast(str, feature.association))
 
         return computed_features, feature_ids, feature_associations
 

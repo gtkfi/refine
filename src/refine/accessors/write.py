@@ -5,6 +5,7 @@ import dask.dataframe as dd
 import numpy as np
 import rasterio
 import xarray as xr
+from numpy.typing import ArrayLike, NDArray
 from rasterio.errors import NotGeoreferencedWarning
 
 from refine.downhole.depth import ensure_real_depth_coord
@@ -13,7 +14,7 @@ from refine.holes import hole_display_names
 warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
 
 
-def _compute_corebox_ids(hole_values, box_values):
+def _compute_corebox_ids(hole_values: ArrayLike, box_values: ArrayLike) -> NDArray[np.int64]:
     """Derive per-hole sequential corebox ids from hole/box coordinates.
 
     The function maps each unique ``(hole, box)`` pair to a corebox index that
@@ -39,7 +40,9 @@ def _compute_corebox_ids(hole_values, box_values):
     if hole_arr.size == 0:
         return np.empty(0, dtype=np.int64)
 
-    pairs = np.rec.fromarrays([hole_arr, box_arr], names="hole,box")
+    pairs = np.rec.fromarrays(
+        [hole_arr, box_arr], dtype=[("hole", hole_arr.dtype), ("box", box_arr.dtype)]
+    )
     unique_pairs, inverse = np.unique(pairs, return_inverse=True)
 
     corebox_unique = np.empty(unique_pairs.shape[0], dtype=np.int64)

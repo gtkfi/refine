@@ -1,6 +1,9 @@
+from typing import cast
+
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from refine.accessors.downhole import compute_depth
@@ -173,7 +176,7 @@ class VizBox:
         )
 
         if robust_scale:
-            img = da.plot(
+            img = da.plot.pcolormesh(
                 aspect=aspect_ratio,
                 size=height,
                 robust=True,
@@ -185,7 +188,7 @@ class VizBox:
             vmin = float(da.min()) if ymin is None else ymin
             vmax = float(da.max()) if ymax is None else ymax
 
-            img = da.plot(
+            img = da.plot.pcolormesh(
                 aspect=aspect_ratio,
                 size=height,
                 vmin=vmin,
@@ -194,10 +197,11 @@ class VizBox:
             )
         ax = img.axes
         cbar = img.colorbar
+        assert isinstance(ax, Axes) and cbar is not None
         cbar.set_label(cbar_label)
         ax.set_title(text)
 
-        fig = ax.figure
+        fig = cast(Figure, ax.figure)
         plt.close(fig)
 
         return fig
@@ -272,7 +276,6 @@ class VizBox:
 
         ax.set_title(text)
 
-        fig = ax.figure
         plt.close(fig)
 
         return fig
@@ -306,7 +309,7 @@ class VizBox:
         self._check_downhole()
         da = self._obj
 
-        xcoord = np.arange(da.size)
+        xcoord: np.ndarray = np.arange(da.size)
 
         if real_depths:
             xcoord = compute_depth(da)
@@ -344,9 +347,9 @@ class VizBox:
 
         if print_fnames:
             boxes = np.concatenate(([0], da.box.values))
-            fnames = [da.attrs["fname"][lab] for lab in xtick_labels]
-            fnames = "files:\n" + "\n".join(fnames)
-            ax.text(0.05, -0.1, fnames, va="top", transform=ax.transAxes)
+            filenames = [da.attrs["fname"][lab] for lab in xtick_labels]
+            label = "files:\n" + "\n".join(filenames)
+            ax.text(0.05, -0.1, label, va="top", transform=ax.transAxes)
         plt.close(fig)
 
         return fig

@@ -185,6 +185,7 @@ def test_exported_predictions_match_sklearn(
     model = HGBClassifier(random_state=0, max_iter=30, learning_rate=learning_rate).fit(
         features, labels
     )
+    assert model._model is not None
     assert np.any(model.exported_parameters()[1] >= 0)
     np.testing.assert_array_equal(
         model.predict(features), model._model.predict(features)
@@ -315,6 +316,7 @@ def test_exported_predictions_match_unseen_multiclass_spectra() -> None:
     labels[training[:, 1] > 0.7] = 7
     model = HGBClassifier(max_iter=20, class_weight="balanced", random_state=0)
     model.fit(training, labels)
+    assert model._model is not None
     unseen = rng.normal(size=(1000, 5)).astype(np.float32)
     np.testing.assert_array_equal(model.predict(unseen), model._model.predict(unseen))
     np.testing.assert_allclose(

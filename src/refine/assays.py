@@ -1,6 +1,7 @@
 """Functions for reading and validating assay interval data."""
 
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -326,7 +327,7 @@ def read_assay_csv(
 
     frame = pd.read_csv(
         path,
-        **read_csv_kwargs,
+        **cast(Any, read_csv_kwargs),
     )
 
     frame = _normalize_column_names(
