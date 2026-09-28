@@ -98,7 +98,7 @@ def test_read_img_results_in_array_of_correct_shape():
 
     result = _read_img(img_path, img_shape, npy_dtype)
 
-    assert type(result) == Array
+    assert isinstance(result, Array)
     assert result.ndim == 3
 
     n_lines = int(hdr_dict["lines"])

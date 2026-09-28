@@ -236,7 +236,7 @@ class FeatureBuilder:
         elif name == "sobel_magnitude":
             sobel_h = self._sobel_h_grid_cached(reflectance, cache)
             sobel_v = self._sobel_v_grid_cached(reflectance, cache)
-            feature = np.hypot(sobel_h, sobel_v).astype(np.float32)
+            feature = xr.apply_ufunc(np.hypot, sobel_h, sobel_v, dask="allowed").astype(np.float32)
         elif name == "local_mean_3x3":
             mean_grid = self._mean_reflectance_grid_cached(reflectance, cache)
             feature = self.local_mean_3x3_grid(mean_grid)
@@ -436,7 +436,7 @@ class FeatureBuilder:
             return xr.zeros_like(reflectance.isel(wl=0, drop=True), dtype=np.float32)
 
         deriv1 = reflectance.diff(dim="wl")
-        return np.abs(deriv1).mean(dim="wl").astype(np.float32)
+        return abs(deriv1).mean(dim="wl").astype(np.float32)
 
     def deriv2_energy_grid(self, reflectance: xr.DataArray) -> xr.DataArray:
         """Compute second-derivative absolute mean energy along wavelength.
@@ -458,7 +458,7 @@ class FeatureBuilder:
 
         deriv1 = reflectance.diff(dim="wl")
         deriv2 = deriv1.diff(dim="wl")
-        return np.abs(deriv2).mean(dim="wl").astype(np.float32)
+        return abs(deriv2).mean(dim="wl").astype(np.float32)
 
     def local_mean_3x3_grid(self, mean_grid: xr.DataArray) -> xr.DataArray:
         """Compute local 3x3 mean over a mean-reflectance image.

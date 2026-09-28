@@ -1,5 +1,12 @@
+from typing import TYPE_CHECKING
+
 import numpy as np
-from numba import njit, prange
+from numba import njit
+
+if TYPE_CHECKING:
+    prange = range
+else:
+    from numba import prange
 
 
 @njit()
@@ -338,11 +345,11 @@ def local_mean_3x3_2d(image: np.ndarray) -> np.ndarray:
         for sample in range(n_sample):
             total = 0.0
             for dl in range(-1, 2):
-                l = line + dl
-                if l < 0:
-                    l = 0
-                elif l >= n_line:
-                    l = n_line - 1
+                neighbor_line = line + dl
+                if neighbor_line < 0:
+                    neighbor_line = 0
+                elif neighbor_line >= n_line:
+                    neighbor_line = n_line - 1
 
                 for ds in range(-1, 2):
                     s = sample + ds
@@ -351,7 +358,7 @@ def local_mean_3x3_2d(image: np.ndarray) -> np.ndarray:
                     elif s >= n_sample:
                         s = n_sample - 1
 
-                    total += image[l, s]
+                    total += image[neighbor_line, s]
 
             out[line, sample] = np.float32(total / 9.0)
 
@@ -377,11 +384,11 @@ def local_var_3x3_2d(image: np.ndarray) -> np.ndarray:
             total_sq = 0.0
 
             for dl in range(-1, 2):
-                l = line + dl
-                if l < 0:
-                    l = 0
-                elif l >= n_line:
-                    l = n_line - 1
+                neighbor_line = line + dl
+                if neighbor_line < 0:
+                    neighbor_line = 0
+                elif neighbor_line >= n_line:
+                    neighbor_line = n_line - 1
 
                 for ds in range(-1, 2):
                     s = sample + ds
@@ -390,7 +397,7 @@ def local_var_3x3_2d(image: np.ndarray) -> np.ndarray:
                     elif s >= n_sample:
                         s = n_sample - 1
 
-                    val = image[l, s]
+                    val = image[neighbor_line, s]
                     total += val
                     total_sq += val * val
 

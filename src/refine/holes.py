@@ -1,10 +1,10 @@
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterable, Mapping
+from typing import Any, cast
 
 import numpy as np
 
 
-def _normalize_hole_value(hole_num: Any) -> Any:
+def _normalize_hole_value(hole_num: object) -> object:
     """Normalize potentially array-like hole values into a scalar-like value.
 
     This helper keeps display-name lookup robust when callers pass NumPy scalars
@@ -33,7 +33,7 @@ def _normalize_hole_value(hole_num: Any) -> Any:
     return hole_num
 
 
-def hole_display_name(hole_num: Any, attrs: Mapping[str, Any]) -> str:
+def hole_display_name(hole_num: object, attrs: Mapping[str, Any]) -> str:
     """Return a human-readable hole label from a raw hole value.
 
     The function prefers alias names from ``attrs['hole_num_to_name']`` when
@@ -56,7 +56,7 @@ def hole_display_name(hole_num: Any, attrs: Mapping[str, Any]) -> str:
             return str(mapping[key])
 
     try:
-        int_value = int(value)
+        int_value = int(cast(int | str, value))
     except (TypeError, ValueError):
         return str(value)
 
@@ -67,7 +67,7 @@ def hole_display_name(hole_num: Any, attrs: Mapping[str, Any]) -> str:
     return str(int_value)
 
 
-def hole_display_names(hole_nums: Any, attrs: Mapping[str, Any]) -> list[str]:
+def hole_display_names(hole_nums: Iterable[object], attrs: Mapping[str, Any]) -> list[str]:
     """Vectorized wrapper for ``hole_display_name``.
 
     Args:
@@ -81,9 +81,9 @@ def hole_display_names(hole_nums: Any, attrs: Mapping[str, Any]) -> list[str]:
 
 
 def resolve_hole_id(
-    hole_value: Any,
+    hole_value: object,
     attrs: Mapping[str, Any],
-) -> Any:
+) -> object:
     """Resolve hole names and aliases to a hole identifier.
 
     Examples:
@@ -111,6 +111,6 @@ def resolve_hole_id(
         return reverse_mapping[str(value)]
 
     try:
-        return int(value)
+        return int(cast(int | str, value))
     except (TypeError, ValueError):
         return value

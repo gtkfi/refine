@@ -269,7 +269,7 @@ def _read_hdr(filepath: str | Path) -> dict:
     """
     with open(filepath, "r") as file:
         content = file.read().split("\n")
-    header = {}
+    header: dict[str, str | list[str]] = {}
     for row in content[1:]:
         row = row.strip()
         if row != "":
@@ -282,8 +282,9 @@ def _read_hdr(filepath: str | Path) -> dict:
                 else:
                     header[key] = value
             else:
-                value = _parse_bracets(row)
-                header[key] = header[key] + value
+                continuation = _parse_bracets(row)
+                previous = header[key]
+                header[key] = cast(list[str], previous) + continuation
 
     return header
 
@@ -768,7 +769,7 @@ def open_dataset(
     if box_ids_provided is None:
         box_ids_provided = box_num is not _BOX_NUM_SENTINEL
 
-    box_num = 1 if box_num is _BOX_NUM_SENTINEL else int(box_num)
+    box_num = 1 if box_num is _BOX_NUM_SENTINEL else int(cast(int, box_num))
 
     hdr_path = Path(hdr_path)
     fname = hdr_path.stem

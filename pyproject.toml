@@ -38,6 +38,7 @@ path = "src/refine/__about__.py"
 [tool.hatch.envs.types]
 extra-dependencies = [
   "mypy>=1.0.0",
+  "pytest",
 ]
 [tool.hatch.envs.types.scripts]
 check = "mypy --install-types --non-interactive {args:src/refine tests}"
@@ -131,7 +132,14 @@ exclude = [
 select = ["E", "F", "I", "B", "ANN"]
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = false
+
+[[tool.mypy.overrides]]
+module = ["rasterio.*", "sklearn.*"]
+ignore_missing_imports = true

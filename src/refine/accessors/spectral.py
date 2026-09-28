@@ -1,7 +1,14 @@
+from typing import TYPE_CHECKING
+
 import numpy as np
 import xarray as xr
-from numba import njit, prange
+from numba import njit
 from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    prange = range
+else:
+    from numba import prange
 
 
 @njit
@@ -539,7 +546,7 @@ def quadratic_fit_chunk(
 
 @xr.register_dataset_accessor("spectral")
 class Spectral:
-    def __init__(self, xarray_obj):
+    def __init__(self, xarray_obj: xr.Dataset) -> None:
         self._obj = xarray_obj
 
     def remove_continuum(self, upper: bool = True) -> xr.Dataset:
