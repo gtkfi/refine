@@ -7,7 +7,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import xarray as xr
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.metrics import confusion_matrix, f1_score, recall_score
+from sklearn.metrics import confusion_matrix, f1_score, precision_recall_fscore_support
 from sklearn.model_selection import ParameterSampler, StratifiedGroupKFold
 
 from refine.ml.hgb_model import HGBClassifier
@@ -70,7 +70,8 @@ class ValidationResult:
 
     Attributes:
         metrics (xr.Dataset): ``f1_macro`` and ``balanced_accuracy`` on fold,
-            ``recall`` on (fold, class), and ``confusion_matrix`` on
+            ``precision``, ``recall``, ``f1`` and ``support`` on (fold, class),
+            and ``confusion_matrix`` on
             (fold, class, predicted_class). Class is the true-label axis.
         predictions (xr.Dataset): ``truth``, ``prediction`` and ``fold`` on pixel.
             Pixel coordinates are flattened source indices; box coordinates
@@ -83,6 +84,9 @@ class ValidationResult:
         Macro F1 includes all evaluation classes with undefined scores set to
         zero. Balanced accuracy averages recall over classes present in the
         held-out fold. Scores weight pixels within folds, not boxes equally.
+        Per-class precision is NaN when a class has no predicted pixels; recall
+        is NaN when it has no true pixels; F1 is NaN when both counts are zero.
+        Support counts true held-out pixels, including zero for absent classes.
     """
 
     metrics: xr.Dataset
@@ -114,7 +118,10 @@ class _ClassificationMetrics(NamedTuple):
 
     f1_macro: float
     balanced_accuracy: float
+    precision: np.ndarray
     recall: np.ndarray
+    f1: np.ndarray
+    support: np.ndarray
     confusion_matrix: np.ndarray
 
 
@@ -207,17 +214,20 @@ def _native_model(
 def _metrics(
     truth: np.ndarray, predicted: np.ndarray, classes: np.ndarray
 ) -> _ClassificationMetrics:
-    """Compute fixed-class macro F1 and present-class balanced accuracy."""
-    recall = recall_score(
-        truth, predicted, labels=classes, average=None, zero_division=0
+    """Compute aggregate and per-class scores, retaining undefined values as NaN."""
+    precision, recall, f1, support = precision_recall_fscore_support(
+        truth, predicted, labels=classes, average=None, zero_division=np.nan
     )
-    present = np.isin(classes, np.unique(truth))
+    present = support > 0
     balanced = float(recall[present].mean())
     macro = f1_score(truth, predicted, labels=classes, average="macro", zero_division=0)
     return _ClassificationMetrics(
         float(macro),
         balanced,
+        precision,
         recall,
+        f1,
+        support,
         confusion_matrix(truth, predicted, labels=classes),
     )
 
@@ -381,9 +391,21 @@ def evaluate_grouped(
                 "fold",
                 [result.balanced_accuracy for result in results],
             ),
+            "precision": (
+                ("fold", "class"),
+                np.stack([result.precision for result in results]),
+            ),
             "recall": (
                 ("fold", "class"),
                 np.stack([result.recall for result in results]),
+            ),
+            "f1": (
+                ("fold", "class"),
+                np.stack([result.f1 for result in results]),
+            ),
+            "support": (
+                ("fold", "class"),
+                np.stack([result.support for result in results]),
             ),
             "confusion_matrix": (
                 ("fold", "class", "predicted_class"),

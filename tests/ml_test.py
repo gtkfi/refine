@@ -9,7 +9,7 @@ from dask.array import Array
 import refine
 from refine.ml import FeatureName, HGBClassifier, make_hgb_classifier
 from refine.ml.predict import Predictor
-from refine.ml.selection import evaluate_grouped, tune_grouped
+from refine.ml.selection import _metrics, evaluate_grouped, tune_grouped
 from refine.ml.training import TrainingBuilder, sample_training_indices
 
 
@@ -47,6 +47,44 @@ def test_public_ml_docstrings_cover_parameters_and_returns() -> None:
                 ), (function.__qualname__, parameter)
 
 
+@pytest.mark.parametrize(
+    "predicted, precision, recall, f1, macro",
+    [
+        (
+            [1, 2, 2, 3],
+            [1.0, 0.5, 0.0],
+            [0.5, 0.5, np.nan],
+            [2 / 3, 0.5, 0.0],
+            7 / 18,
+        ),
+        (
+            [1, 1, 1, 1],
+            [0.5, np.nan, np.nan],
+            [1.0, 0.0, np.nan],
+            [2 / 3, 0.0, np.nan],
+            2 / 9,
+        ),
+    ],
+)
+def test_per_class_metrics_distinguish_undefined_from_zero(
+    predicted: list[int],
+    precision: list[float],
+    recall: list[float],
+    f1: list[float],
+    macro: float,
+) -> None:
+    result = _metrics(
+        np.array([1, 1, 2, 2]), np.array(predicted), np.array([1, 2, 3])
+    )
+    np.testing.assert_allclose(result.precision, precision, equal_nan=True)
+    np.testing.assert_allclose(result.recall, recall, equal_nan=True)
+    np.testing.assert_allclose(result.f1, f1, equal_nan=True)
+    np.testing.assert_array_equal(result.support, [2, 2, 0])
+    np.testing.assert_array_equal(result.support, result.confusion_matrix.sum(axis=1))
+    assert result.f1_macro == pytest.approx(macro)
+    assert result.balanced_accuracy == pytest.approx(0.5)
+
+
 def test_grouped_cv_separates_boxes_and_samples_only_training() -> None:
     ds = make_learning_dataset()
     result = ds.ml.cross_validate_classifier(
@@ -55,6 +93,25 @@ def test_grouped_cv_separates_boxes_and_samples_only_training() -> None:
     assert ds.ml._classifier is None
     assert result.metrics.confusion_matrix.sum().item() == ds.roi.size
     assert result.predictions.sizes["pixel"] == ds.roi.size
+    for name in ("precision", "recall", "f1", "support"):
+        assert result.metrics[name].dims == ("fold", "class")
+    np.testing.assert_array_equal(
+        result.metrics.support,
+        result.metrics.confusion_matrix.sum("predicted_class"),
+    )
+    for fold in result.metrics.fold.values:
+        rows = result.predictions.where(result.predictions.fold == fold, drop=True)
+        expected = _metrics(
+            rows.truth.values,
+            rows.prediction.values,
+            result.metrics.coords["class"].values,
+        )
+        for name in ("precision", "recall", "f1", "support"):
+            np.testing.assert_allclose(
+                result.metrics[name].sel(fold=fold),
+                getattr(expected, name),
+                equal_nan=True,
+            )
     for split in result.splits:
         assert not set(split.train_boxes) & set(split.test_boxes)
         assert len(split.train_pixel_indices) == 80
@@ -80,6 +137,7 @@ def test_nested_tuning_keeps_outer_boxes_out_of_inner_search() -> None:
     result = ds.ml.tune_classifier(**kwargs)
     assert result.classifier is ds.ml._classifier
     assert result.classifier.early_stopping is False
+    assert {"precision", "recall", "f1", "support"} <= set(result.validation.metrics)
     assert len(result.validation.searches) == 4
     for outer, inner_search in zip(
         result.validation.splits, result.validation.searches, strict=True

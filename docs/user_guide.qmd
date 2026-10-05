@@ -199,11 +199,19 @@ in only one box is rejected. Classes present in fewer boxes than folds trigger a
 warning; a split that lacks a training class is rejected. Reduce fold counts or
 label more boxes when these checks fail. There is no hole-based grouping.
 
-`baseline.metrics` contains per-fold macro F1, balanced accuracy, per-class recall,
-and confusion matrices (true class on `class`, predicted class on
-`predicted_class`). Macro F1 uses the full evaluation class set with zero for an
+`baseline.metrics` contains per-fold macro F1 and balanced accuracy, per-class
+`precision`, `recall`, `f1`, and `support` on `(fold, class)`, and confusion matrices
+(true class on `class`, predicted class on `predicted_class`). Support counts the
+true labeled pixels of each class in the held-out fold. Precision is `NaN` when
+there are no predictions for a class; recall is `NaN` when there are no true pixels
+of that class; per-class F1 is `NaN` only when both counts are zero. A present but
+completely missed class has zero recall and F1, not an undefined score.
+Macro F1 uses the full evaluation class set with zero for an
 undefined class score; balanced accuracy averages recall over classes present in
 that validation fold. Scores are pixel-weighted within folds, not averaged per box.
+The per-class `f1` mean with NaNs skipped can therefore differ from `f1_macro`.
+These reporting conventions also apply to the outer validation of nested tuning;
+the aggregate scores used for parameter selection are unchanged.
 Fold standard deviation describes variation between folds, not a confidence interval.
 `baseline.predictions` contains held-out labels, predictions, fold IDs, source
 flattened pixel indices, and box coordinates. `baseline.splits` records train/test
