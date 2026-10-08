@@ -376,8 +376,8 @@ class Feature:
                 feature.cr_end_nm <= ds.wl.max().item()
             ):
                 da = self._compute_feature_array(
-                    (feature.cr_start_nm, feature.cr_end_nm),
-                    (feature_start, feature_end),
+                    cast(tuple[float, float], (feature.cr_start_nm, feature.cr_end_nm)),
+                    cast(tuple[float, float], (feature_start, feature_end)),
                     str(feature.absorption_type).lower(),
                 )
 
