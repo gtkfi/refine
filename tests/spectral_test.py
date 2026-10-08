@@ -265,3 +265,186 @@ def test_mixed_feature_metadata_stays_aligned() -> None:
     )
     assert combined.feature_type.dims == ("feature",)
     assert combined.feature_type.values.tolist() == ["peak", "peak"]
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["numpy", "dask"])
+@pytest.mark.parametrize("feature_type", ["trough", "peak"])
+@pytest.mark.parametrize("whole_range", [False, True])
+def test_compute_feature_matches_batch(
+    tmp_path, feature_type, lazy, whole_range
+) -> None:
+    wl = np.array([2100.0, 2190.0, 2200.0, 2210.0, 2250.0])
+    strength = np.maximum(0.0, 0.2 - 0.001 * (wl - 2202.0) ** 2)
+    reflectance = 0.5 + strength if feature_type == "peak" else 0.5 * (1 - strength)
+    ds = xr.Dataset(
+        {
+            "reflectance": (
+                ("box", "line", "sample", "wl"),
+                np.tile(reflectance, (2, 1)).reshape(1, 1, 2, -1),
+            ),
+            "mask": (("box", "line", "sample"), [[[True, False]]]),
+        },
+        coords={"wl": wl, "sample": [0, 1], "depth": ("sample", [1.0, 2.0])},
+        attrs={"hole": "test-hole"},
+    )
+    if lazy:
+        ds = ds.chunk({"sample": 1, "wl": -1})
+    feature_csv = tmp_path / "features.csv"
+    feature_start, feature_end = (0, 0) if whole_range else (2190, 2210)
+    pd.DataFrame(
+        [
+            dict(
+                feature=2200,
+                absorption_type=feature_type,
+                cr_start_nm=2100,
+                cr_end_nm=2250,
+                feature_start_nm=feature_start,
+                feature_end_nm=feature_end,
+                association="Biotite, Chlorite",
+            ),
+            dict(
+                feature=2300,
+                absorption_type=feature_type,
+                cr_start_nm=2250,
+                cr_end_nm=2350,
+                feature_start_nm=2290,
+                feature_end_nm=2310,
+                association="Outside coverage",
+            ),
+        ]
+    ).to_csv(feature_csv, sep=";", index=False)
+
+    single = ds.feat.compute_feature(
+        (2100, 2250),
+        (2100, 2250) if whole_range else (2190, 2210),
+        feature_id=2200,
+        feature_type=feature_type,
+        association=["Biotite", " Chlorite "],
+    )
+    batch = ds.feat.compute_features(feature_csv=feature_csv)
+    if lazy:
+        assert single.spectral_features.chunks is not None
+    xr.testing.assert_identical(single.compute(), batch.compute())
+    assert single.sizes["feature"] == 1
+    assert single.association.item() == ["Biotite", "Chlorite"]
+    assert single.attrs == ds.attrs
+    xr.testing.assert_equal(single["mask"], ds["mask"])
+    assert single.spectral_features.sel(metric="position").isel(
+        sample=0
+    ).compute().item() == pytest.approx(2202)
+
+
+@pytest.mark.parametrize(
+    "association, expected",
+    [
+        (None, [""]),
+        ("Biotite", ["Biotite"]),
+        ("Biotite, Chlorite", ["Biotite", "Chlorite"]),
+        ([], []),
+        (["Biotite", "Chlorite"], ["Biotite", "Chlorite"]),
+    ],
+)
+@pytest.mark.parametrize("bounds", [(2190, 2210), (2189, 2210)])
+def test_compute_feature_defaults_and_associations(
+    association, expected, bounds
+) -> None:
+    ds = xr.Dataset(
+        {
+            "reflectance": (
+                ("box", "line", "sample", "wl"),
+                [[[[0.5, 0.5, 0.4, 0.5, 0.5]]]],
+            )
+        },
+        coords={"wl": [2180.0, 2190.0, 2200.0, 2210.0, 2220.0]},
+    )
+    result = ds.feat.compute_feature(
+        (2180, 2220),
+        bounds,
+        association=association,
+    )
+    assert result.feature.item() == sum(bounds) / 2
+    assert result.feature_type.item() == "trough"
+    assert result.strength_definition.item() == "relative_depth"
+    assert result.association.item() == expected
+    assert "mask" not in result
+    assert result.spectral_features.sel(metric="strength").item() == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("feature_type", ["trough", "peak"])
+@pytest.mark.parametrize("min_strength", [-1.0, 0.3])
+def test_compute_feature_strength_threshold(feature_type, min_strength, lazy) -> None:
+    reflectance = [0.5, 0.7, 0.5] if feature_type == "peak" else [0.5, 0.4, 0.5]
+    ds = xr.Dataset(
+        {
+            "reflectance": (("box", "line", "sample", "wl"), [[[reflectance]]]),
+            "mask": (("box", "line", "sample"), [[[True]]]),
+        },
+        coords={"wl": [2190.0, 2200.0, 2210.0]},
+    )
+    if lazy:
+        ds = ds.chunk({"sample": 1, "wl": -1})
+    result = ds.feat.compute_feature(
+        (2190, 2210),
+        (2190, 2210),
+        feature_type=feature_type,
+        min_strength=min_strength,
+    ).compute()
+    if min_strength >= 0:
+        assert result.spectral_features.sel(metric="strength").item() == 0
+        assert np.isnan(result.spectral_features.sel(metric="position").item())
+    else:
+        assert result.spectral_features.sel(metric="strength").item() == pytest.approx(
+            0.2
+        )
+        assert result.spectral_features.sel(metric="position").item() == pytest.approx(
+            2200
+        )
+    xr.testing.assert_equal(result["mask"], ds["mask"].compute())
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"cr_wl_range": (2210, 2190)}, "strictly increasing"),
+        ({"feature_wl_range": (2200, 2200)}, "strictly increasing"),
+        ({"cr_wl_range": (2190,)}, "two finite"),
+        ({"feature_wl_range": (2190, np.nan)}, "two finite"),
+        ({"feature_wl_range": (2180, 2210)}, "within cr_wl_range"),
+        ({"cr_wl_range": (2180, 2210)}, "wavelength coverage"),
+        ({"feature_wl_range": (2190, 2200)}, "three wavelength samples"),
+        (
+            {"cr_wl_range": (2195, 2205), "feature_wl_range": (2195, 2205)},
+            "three wavelength samples",
+        ),
+        ({"feature_type": "unknown"}, "feature_type"),
+        ({"feature_id": np.inf}, "must be finite"),
+        ({"feature_id": 2189}, "feature_id must lie within feature_wl_range"),
+        ({"feature_id": 2211}, "feature_id must lie within feature_wl_range"),
+        ({"min_strength": np.nan}, "must be finite"),
+    ],
+)
+def test_compute_feature_rejects_invalid_parameters(kwargs, message) -> None:
+    ds = xr.Dataset(
+        {"reflectance": ("wl", [0.5, 0.4, 0.5])},
+        coords={"wl": [2190.0, 2200.0, 2210.0]},
+    )
+    arguments = dict(cr_wl_range=(2190, 2210), feature_wl_range=(2190, 2210))
+    arguments.update(kwargs)
+    with pytest.raises(ValueError, match=message):
+        ds.feat.compute_feature(**arguments)
+
+
+@pytest.mark.parametrize("feature_id", [2190, 2200.5, 2210])
+def test_compute_feature_accepts_ids_inside_inclusive_bounds(feature_id) -> None:
+    ds = xr.Dataset(
+        {
+            "reflectance": (
+                ("box", "line", "sample", "wl"),
+                [[[[0.5, 0.5, 0.4, 0.5, 0.5]]]],
+            )
+        },
+        coords={"wl": [2180.0, 2190.0, 2200.0, 2210.0, 2220.0]},
+    )
+    result = ds.feat.compute_feature((2180, 2220), (2190, 2210), feature_id=feature_id)
+    assert result.feature.item() == feature_id
