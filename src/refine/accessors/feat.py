@@ -207,6 +207,144 @@ class Feature:
 
         return fig
 
+    def _compute_feature_array(
+        self,
+        cr_wl_range: tuple[float, float],
+        feature_wl_range: tuple[float, float],
+        feature_type: str,
+        min_strength: float = -1.0,
+    ) -> xr.DataArray:
+        upper = feature_type != "peak"
+        fitted = (
+            self._obj.sel(wl=slice(*cr_wl_range))
+            .spectral.remove_continuum(upper=upper)
+            .sel(wl=slice(*feature_wl_range))
+            .spectral.fit_quadratic(min_strength=min_strength, peak=not upper)
+        )
+        return xr.concat(
+            [fitted["feature_strength"], fitted["feature_position"]],
+            dim=xr.IndexVariable("metric", ["strength", "position"]),
+            combine_attrs="drop",
+        ).assign_coords(
+            feature_type="trough" if upper else "peak",
+            strength_definition="relative_depth" if upper else "reflectance_height",
+        )
+
+    def _assemble_features(
+        self,
+        computed_features: list[xr.DataArray],
+        feature_ids: Iterable[int | float],
+        associations: list[list[str]],
+    ) -> xr.Dataset:
+        features_da = xr.concat(
+            computed_features,
+            dim=xr.IndexVariable("feature", list(feature_ids)),
+            coords=["feature_type", "strength_definition"],
+        )
+        association_idx = pd.Index(associations, dtype=object)
+        ds = features_da.to_dataset(name="spectral_features")
+        ds = ds.assign_coords(association=("feature", association_idx))
+        if "mask" in self._obj:
+            ds["mask"] = self._obj["mask"].astype(bool)
+        ds.attrs = self._obj.attrs
+        return ds
+
+    def compute_feature(
+        self,
+        cr_wl_range: tuple[float, float],
+        feature_wl_range: tuple[float, float],
+        feature_id: int | float | None = None,
+        feature_type: str = "trough",
+        association: str | list[str] | None = None,
+        min_strength: float = -1.0,
+    ) -> xr.Dataset:
+        """Compute one user-defined spectral feature.
+
+        Reflectance uses dimensions (box, line, sample, wl), with finite,
+        strictly increasing wavelengths, as in the spectral accessor.
+
+        Args:
+            cr_wl_range: Continuum-removal bounds in nm, inclusive.
+            feature_wl_range: Fitting bounds in nm, inclusive, within cr_wl_range.
+                At least three sampled wavelengths must fall within each range.
+            feature_id: Nominal wavelength label, defaulting to the midpoint of
+                feature_wl_range. Must lie within feature_wl_range, inclusive.
+                This is not the fitted position.
+            feature_type: "trough" (upper-hull division) or "peak" (lower-hull
+                subtraction). Defaults to "trough".
+            association: Optional label or list of labels, such as mineral names.
+                A string may also contain comma-separated labels. These labels
+                are user-supplied metadata, not inferred identifications.
+            min_strength: Minimum relative depth for troughs or reflectance
+                height for peaks. Negative values disable filtering (default -1).
+                Rejected fits have zero strength and NaN position; the input
+                mask is preserved unchanged.
+
+        Returns:
+            Dataset matching compute_features, with a length-one feature axis,
+            strength and position metrics, feature metadata, and input attributes.
+            Computation remains lazy for Dask-backed input.
+
+        Raises:
+            ValueError: Invalid ranges, insufficient wavelength samples, an
+                unsupported feature type, or non-finite numerical parameters.
+        """
+        if feature_type not in ("trough", "peak"):
+            raise ValueError('feature_type must be "trough" or "peak"')
+
+        for name, bounds in (
+            ("cr_wl_range", cr_wl_range),
+            ("feature_wl_range", feature_wl_range),
+        ):
+            if len(bounds) != 2 or not np.isfinite(bounds).all():
+                raise ValueError(f"{name} must contain two finite wavelength bounds")
+            if bounds[0] >= bounds[1]:
+                raise ValueError(f"{name} bounds must be strictly increasing")
+
+        if not (
+            cr_wl_range[0] <= feature_wl_range[0]
+            and feature_wl_range[1] <= cr_wl_range[1]
+        ):
+            raise ValueError("feature_wl_range must lie within cr_wl_range")
+
+        wl = np.asarray(self._obj.wl.values)
+        if wl.size == 0 or not np.isfinite(wl).all() or not (np.diff(wl) > 0).all():
+            raise ValueError(
+                "Dataset wavelengths must be finite and strictly increasing"
+            )
+        if cr_wl_range[0] < wl[0] or cr_wl_range[1] > wl[-1]:
+            raise ValueError(
+                "cr_wl_range must lie within the dataset wavelength coverage"
+            )
+        for name, bounds in (
+            ("cr_wl_range", cr_wl_range),
+            ("feature_wl_range", feature_wl_range),
+        ):
+            if np.count_nonzero((wl >= bounds[0]) & (wl <= bounds[1])) < 3:
+                raise ValueError(
+                    f"{name} must contain at least three wavelength samples"
+                )
+
+        if feature_id is None:
+            feature_id = (feature_wl_range[0] + feature_wl_range[1]) / 2
+        if not np.isfinite(feature_id) or not np.isfinite(min_strength):
+            raise ValueError("feature_id and min_strength must be finite")
+        if not feature_wl_range[0] <= feature_id <= feature_wl_range[1]:
+            raise ValueError("feature_id must lie within feature_wl_range")
+
+        labels = (
+            [""]
+            if association is None
+            else association.split(",")
+            if isinstance(association, str)
+            else association
+        )
+        labels = [label.strip() for label in labels]
+        computed = self._compute_feature_array(
+            cr_wl_range, feature_wl_range, feature_type, min_strength
+        )
+        return self._assemble_features([computed], [feature_id], [labels])
+
     def _compute_features_from_df(
         self, features: pd.DataFrame
     ) -> tuple[list[xr.DataArray], list[int], list[str]]:
@@ -237,29 +375,10 @@ class Feature:
             if (feature.cr_start_nm >= ds.wl.min().item()) and (
                 feature.cr_end_nm <= ds.wl.max().item()
             ):
-                wl_segment = ds.sel(wl=slice(feature.cr_start_nm, feature.cr_end_nm))
-
-                if str(feature.absorption_type).lower() == "peak":
-                    upper = False
-                else:
-                    upper = True
-
-                strength_position = (
-                    wl_segment.spectral.remove_continuum(upper=upper)
-                    .sel(wl=slice(feature_start, feature_end))
-                    .spectral.fit_quadratic(peak=not upper)
-                )
-
-                da = xr.concat(
-                    [
-                        strength_position["feature_strength"],
-                        strength_position["feature_position"],
-                    ],
-                    dim=xr.IndexVariable("metric", ["strength", "position"]),
-                    combine_attrs="drop",
-                ).assign_coords(
-                    feature_type="trough" if upper else "peak",
-                    strength_definition="relative_depth" if upper else "reflectance_height",
+                da = self._compute_feature_array(
+                    (feature.cr_start_nm, feature.cr_end_nm),
+                    (feature_start, feature_end),
+                    str(feature.absorption_type).lower(),
                 )
 
                 computed_features.append(da)
@@ -311,22 +430,6 @@ class Feature:
             selected_features
         )
 
-        features_da = xr.concat(
-            computed_features,
-            dim=xr.IndexVariable("feature", feature_ids),
-            coords=["feature_type", "strength_definition"],
-        )
-
         splitted = [d.split(",") for d in associations]
         stripped = [[s.strip() for s in sublist] for sublist in splitted]
-        association_idx = pd.Index(stripped, dtype=object)
-
-        ds = features_da.to_dataset(name="spectral_features")
-        ds = ds.assign_coords(association=("feature", association_idx))
-
-        if "mask" in self._obj:
-            ds["mask"] = self._obj["mask"].astype(bool)
-
-        ds.attrs = self._obj.attrs
-
-        return ds
+        return self._assemble_features(computed_features, feature_ids, stripped)

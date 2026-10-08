@@ -154,6 +154,56 @@ start and end depths, pass `derive_depth=True` to `composite` or to
 `write.downhole_features`. This estimate may not reflect the actual depths of
 individual pixels.
 
+## User-defined spectral features
+
+Compute one feature without creating a feature CSV using the `feat` accessor.
+The input reflectance dimensions are `(box, line, sample, wl)`, as produced by
+`io.open_dataset` and `io.open_mfdataset`. Wavelengths must be finite and strictly
+increasing.
+
+```python
+feature_ds = vnswir_ds.feat.compute_feature(
+  cr_wl_range=(2100, 2250),
+  feature_wl_range=(2180, 2220),
+  feature_id=2200,
+  feature_type="trough",
+  association=["Biotite", "Chlorite"],
+  min_strength=0.05,
+)
+strength = feature_ds.spectral_features.sel(feature=2200, metric="strength")
+position = feature_ds.spectral_features.sel(feature=2200, metric="position")
+```
+
+Both ranges are inclusive and expressed in nm. The continuum range must lie
+within the dataset's wavelength coverage, and the fitting range must lie within
+the continuum range. Each range must contain at least three sampled wavelengths.
+Invalid ranges raise `ValueError` rather than silently skipping the feature.
+
+`feature_id` is an optional nominal wavelength label; its default is the midpoint
+of `feature_wl_range`, without rounding. Explicit IDs must lie within that range,
+including either endpoint. It is not the fitted position. Keep an
+explicit ID when changing ranges if the feature should retain the same label.
+`association` accepts a string, comma-separated string, or list of strings.
+These are user-supplied labels, not inferred mineral identifications. Omitting
+associations produces an empty label.
+
+The default `feature_type="trough"` uses upper-hull division and reports relative
+absorption depth. `feature_type="peak"` uses lower-hull subtraction and reports
+height in input reflectance units. `min_strength` uses the corresponding strength
+units; its default of `-1.0` disables filtering. Fits below a non-negative threshold
+have zero strength and NaN position. The input mask is not changed by filtering.
+
+The result matches `compute_features`: `spectral_features` retains a length-one
+`feature` dimension and a `metric` dimension containing `strength` and `position`,
+with `association`, `feature_type`, and `strength_definition` coordinates. Dataset
+attributes and any input mask are preserved, and Dask-backed computation remains
+lazy.
+
+The CSV-based `feat.compute_features` API is unchanged. It continues to skip
+features outside wavelength coverage and interprets equal feature-range endpoints
+as a request to search the entire continuum range. It has no global strength
+threshold because troughs and peaks use different strength units.
+
 # Machine learning
 
 The classifier wrapper is available as `from refine.ml import HGBClassifier`.
