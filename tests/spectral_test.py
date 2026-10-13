@@ -285,7 +285,7 @@ def test_compute_feature_matches_batch(
             "mask": (("box", "line", "sample"), [[[True, False]]]),
         },
         coords={"wl": wl, "sample": [0, 1], "depth": ("sample", [1.0, 2.0])},
-        attrs={"hole": "test-hole"},
+        attrs={"hole": "test-hole", "hole_num_to_name": {1: "SOKLI-267"}},
     )
     if lazy:
         ds = ds.chunk({"sample": 1, "wl": -1})
@@ -328,6 +328,7 @@ def test_compute_feature_matches_batch(
     assert single.sizes["feature"] == 1
     assert single.association.item() == ["Biotite", "Chlorite"]
     assert single.attrs == ds.attrs
+    assert single.spectral_features.attrs["hole_num_to_name"] == {1: "SOKLI-267"}
     xr.testing.assert_equal(single["mask"], ds["mask"])
     assert single.spectral_features.sel(metric="position").isel(
         sample=0

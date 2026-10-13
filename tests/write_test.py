@@ -55,10 +55,151 @@ def test_tiff_features_writes_renamed_metric_bands(tmp_path):
         name="spectral_features",
     )
     output_path = tmp_path / "features.tif"
-    features.write.tiff_features(str(output_path))
+    features.write.box_feature_tiff(output_path)
     with rasterio.open(output_path) as raster:
         assert raster.descriptions == ("11215_strength", "11215_position")
         np.testing.assert_array_equal(raster.read(), values[0])
+
+
+@pytest.fixture
+def box_features():
+    return xr.DataArray(
+        np.arange(32, dtype=np.float32).reshape(2, 2, 2, 2, 2),
+        dims=("box", "feature", "metric", "line", "sample"),
+        coords={
+            "box": [8, 9],
+            "feature": [799, 2200],
+            "metric": ["strength", "position"],
+        },
+        name="spectral_features",
+    ).chunk({"box": 1})
+
+
+def test_dataset_feature_tiff_values_and_aliases(tmp_path, box_features):
+    import rasterio
+
+    features = box_features.assign_coords(hole=("box", [1, 2]))
+    features.attrs["hole_num_to_name"] = {"1": "SOKLI-267", 2: "DDH/2"}
+    directory = tmp_path / "nested" / "features"
+    paths = features.write.dataset_feature_tiff(directory)
+    assert paths == [
+        directory / "hole_SOKLI-267_box_8.tif",
+        directory / "hole_DDH_2_box_9.tif",
+    ]
+    for box_index, path in enumerate(paths):
+        with rasterio.open(path) as raster:
+            assert raster.descriptions == (
+                "799_strength",
+                "799_position",
+                "2200_strength",
+                "2200_position",
+            )
+            assert raster.dtypes == ("float32",) * 4
+            assert raster.crs is None
+            np.testing.assert_array_equal(
+                raster.read(), features.isel(box=box_index).values.reshape(4, 2, 2)
+            )
+
+
+def test_dataset_feature_tiff_box_names_and_selected_box(tmp_path, box_features):
+    assert [
+        path.name for path in box_features.write.dataset_feature_tiff(tmp_path / "all")
+    ] == ["box_8.tif", "box_9.tif"]
+    selected = box_features.sel(box=8).assign_coords(hole=3)
+    assert [
+        path.name for path in selected.write.dataset_feature_tiff(tmp_path / "single")
+    ] == ["hole_3_box_8.tif"]
+
+
+@pytest.mark.parametrize("source", ["coordinate", "attribute"])
+def test_dataset_feature_tiff_hole_id_metadata(tmp_path, box_features, source):
+    if source == "coordinate":
+        features = box_features.assign_coords(hole_id="SOKLI-267")
+    else:
+        features = box_features.copy()
+        features.attrs["hole_id"] = "SOKLI-267"
+    paths = features.write.dataset_feature_tiff(tmp_path)
+    assert [path.name for path in paths] == [
+        "hole_SOKLI-267_box_8.tif",
+        "hole_SOKLI-267_box_9.tif",
+    ]
+
+
+def test_dataset_feature_tiff_rejects_filepath(tmp_path, box_features):
+    with pytest.raises(ValueError, match="directory"):
+        box_features.write.dataset_feature_tiff(tmp_path / "features.tif")
+    existing = tmp_path / "not_a_directory"
+    existing.write_bytes(b"original")
+    with pytest.raises(NotADirectoryError):
+        box_features.write.dataset_feature_tiff(existing)
+
+
+def test_box_feature_tiff_singleton_and_legacy_alias(tmp_path, box_features):
+    box_features.isel(box=slice(0, 1)).write.box_feature_tiff(tmp_path / "single.tif")
+    with pytest.warns(DeprecationWarning, match="box_feature_tiff"):
+        box_features.sel(box=8).write.tiff_features(tmp_path / "legacy.tif")
+    with pytest.raises(ValueError, match="dataset_feature_tiff"):
+        box_features.write.box_feature_tiff(tmp_path / "multiple.tif")
+    assert not (tmp_path / "multiple.tif").exists()
+
+
+def test_dataset_feature_tiff_preflights_overwrite(tmp_path, box_features):
+    import rasterio
+
+    directory = tmp_path / "features"
+    directory.mkdir()
+    existing = directory / "box_9.tif"
+    existing.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        box_features.write.dataset_feature_tiff(directory)
+    assert not (directory / "box_8.tif").exists()
+    assert existing.read_bytes() == b"original"
+    box_features.write.dataset_feature_tiff(directory, overwrite=True)
+    with rasterio.open(existing) as raster:
+        assert raster.count == 4
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "missing_box",
+        "duplicate",
+        "sanitized_collision",
+        "missing_metric",
+        "extra_dim",
+        "empty",
+        "ambiguous_hole",
+        "missing_id",
+        "unsafe_id",
+        "unsupported_dtype",
+    ],
+)
+def test_dataset_feature_tiff_rejects_invalid_input(tmp_path, box_features, invalid):
+    features = box_features
+    if invalid == "missing_box":
+        features = features.drop_vars("box")
+    elif invalid == "duplicate":
+        features = features.assign_coords(box=[8, 8])
+    elif invalid == "sanitized_collision":
+        features = features.assign_coords(box=["a/b", "a b"])
+    elif invalid == "missing_metric":
+        features = features.isel(metric=0)
+    elif invalid == "extra_dim":
+        features = features.expand_dims(extra=[1])
+    elif invalid == "empty":
+        features = features.isel(box=slice(0, 0))
+    elif invalid == "ambiguous_hole":
+        features = features.assign_coords(hole=("line", [1, 2]))
+    elif invalid == "missing_id":
+        features = features.assign_coords(box=[8, np.nan])
+    elif invalid == "unsafe_id":
+        features = features.assign_coords(box=["8", "../"])
+    elif invalid == "unsupported_dtype":
+        features = features.astype(object)
+    directory = tmp_path / "invalid"
+    with pytest.raises(ValueError):
+        features.write.dataset_feature_tiff(directory)
+    assert not directory.exists()
 
 
 def test_downhole_features_writes_hole_alias(tmp_path):

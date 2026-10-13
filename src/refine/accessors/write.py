@@ -1,4 +1,6 @@
+import re
 import warnings
+from pathlib import Path
 
 import dask.array as da
 import dask.dataframe as dd
@@ -9,12 +11,14 @@ from numpy.typing import ArrayLike, NDArray
 from rasterio.errors import NotGeoreferencedWarning
 
 from refine.downhole.depth import ensure_real_depth_coord
-from refine.holes import hole_display_names
+from refine.holes import hole_display_name, hole_display_names
 
 warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)
 
 
-def _compute_corebox_ids(hole_values: ArrayLike, box_values: ArrayLike) -> NDArray[np.int64]:
+def _compute_corebox_ids(
+    hole_values: ArrayLike, box_values: ArrayLike
+) -> NDArray[np.int64]:
     """Derive per-hole sequential corebox ids from hole/box coordinates.
 
     The function maps each unique ``(hole, box)`` pair to a corebox index that
@@ -259,23 +263,23 @@ class WriteDataArray:
     def __init__(self, da: xr.DataArray) -> None:
         self._obj = da
 
-    def tiff_features(self, filepath: str) -> None:
-        """Writes absorption features as tiff file.
+    def box_feature_tiff(self, filepath: str | Path) -> None:
+        """Write one box to a TIFF with one named band per feature and metric.
 
-        There will be one named band for each metric for both absorption metrics and
-        for each absorption feature. Thus, total number of bands in the resulting raster
-        is features * 2.
-
-        Args:
-            filepath (str): Filepath where the resulting raster will be saved.
-
-        Raises:
-            ValueError: Raster cannot be written if there is no computed absorption features.
+        Accepts a selected box or a singleton ``box`` dimension. Multiple boxes
+        must be exported with ``dataset_feature_tiff``. The caller's filename
+        is preserved, and existing files are replaced as in the original writer.
+        No CRS or spatial transform is assigned.
         """
         da = self._obj
-
-        if "feature" not in da.dims and "metric" not in da.dims:
-            raise ValueError("No absorption features found")
+        _validate_feature_tiff(da)
+        if "box" in da.dims:
+            if da.sizes["box"] != 1:
+                raise ValueError(
+                    "box_feature_tiff requires one box; use dataset_feature_tiff "
+                    "to export multiple boxes."
+                )
+            da = da.isel(box=0)
 
         stacked = da.stack(band=("feature", "metric"))
         stacked = stacked.transpose("band", "line", "sample")
@@ -298,3 +302,103 @@ class WriteDataArray:
 
             for i, name in enumerate(band_names, start=1):
                 dst.set_band_description(i, name)
+
+    def dataset_feature_tiff(
+        self, directory: str | Path, *, overwrite: bool = False
+    ) -> list[Path]:
+        """Write each box in a feature DataArray to a separate TIFF.
+
+        Files are named ``hole_<alias-or-id>_box_<id>.tif`` when a hole
+        coordinate is available, otherwise ``box_<id>.tif``. Identifiers are
+        sanitized for filenames. A scalar box coordinate supports selected-box
+        input; positional IDs are never invented.
+
+        The output directory is created automatically. Dimensions, names, and
+        existing outputs are checked before writing. Each box is computed
+        separately, and paths are returned in input order. Outputs have no CRS
+        or spatial transform. Runtime write failures may leave partial output.
+
+        Raises:
+            ValueError: Invalid dimensions, identifiers, or duplicate filenames.
+            FileExistsError: An output exists and ``overwrite`` is false.
+        """
+        da = self._obj
+        _validate_feature_tiff(da)
+        expected_box_dims = ("box",) if "box" in da.dims else ()
+        if "box" not in da.coords or da.coords["box"].dims != expected_box_dims:
+            raise ValueError("Automatic TIFF naming requires a box coordinate.")
+
+        directory = Path(directory)
+        if directory.suffix.lower() in {".tif", ".tiff"} and not directory.is_dir():
+            raise ValueError(
+                "dataset_feature_tiff requires an output directory, not a TIFF filepath."
+            )
+        if directory.exists() and not directory.is_dir():
+            raise NotADirectoryError(directory)
+
+        box_count = da.sizes["box"] if "box" in da.dims else 1
+        paths = []
+        for box_index in range(box_count):
+            box = da.isel(box=box_index) if "box" in da.dims else da
+            paths.append(directory / _feature_tiff_filename(box))
+        if len(set(paths)) != len(paths):
+            raise ValueError("Box identifiers produce duplicate TIFF filenames.")
+        for path in paths:
+            if path.is_dir() or (path.exists() and not overwrite):
+                raise FileExistsError(path)
+
+        directory.mkdir(parents=True, exist_ok=True)
+        for box_index, path in enumerate(paths):
+            box = da.isel(box=box_index) if "box" in da.dims else da
+            box.write.box_feature_tiff(path)
+        return paths
+
+    def tiff_features(self, filepath: str | Path) -> None:
+        """Deprecated alias for ``box_feature_tiff``."""
+        warnings.warn(
+            "tiff_features is deprecated; use box_feature_tiff instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self.box_feature_tiff(filepath)
+
+
+def _validate_feature_tiff(features: xr.DataArray) -> None:
+    required = {"feature", "metric", "line", "sample"}
+    if not required.issubset(features.dims) or set(features.dims) - required - {"box"}:
+        raise ValueError(
+            "Feature TIFF export requires feature, metric, line, and sample "
+            "dimensions, with only an optional box dimension."
+        )
+    if any(size == 0 for size in features.sizes.values()):
+        raise ValueError("Feature TIFF export requires nonempty dimensions.")
+    if not rasterio.dtypes.check_dtype(features.dtype):
+        raise ValueError(f"Unsupported TIFF dtype: {features.dtype}")
+
+
+def _feature_tiff_filename(box: xr.DataArray) -> str:
+    def identifier(value: object) -> str:
+        scalar = np.asarray(value)
+        if scalar.ndim != 0 or scalar.item() is None:
+            raise ValueError("TIFF identifiers must be nonmissing scalar values.")
+        value = scalar.item()
+        if isinstance(value, float) and not np.isfinite(value):
+            raise ValueError("TIFF identifiers must be nonmissing scalar values.")
+        label = re.sub(r"[^A-Za-z0-9_-]+", "_", str(value)).strip("_")
+        if not label:
+            raise ValueError("TIFF identifiers must contain filename-safe characters.")
+        return label
+
+    box_id = identifier(box.coords["box"].values)
+    for name in ("hole", "hole_id"):
+        if name in box.coords:
+            hole = box.coords[name]
+            if hole.ndim != 0:
+                raise ValueError("Hole identifiers must be scalar for each box.")
+            identifier(hole.values)
+            hole_id = identifier(hole_display_name(hole.item(), box.attrs))
+            return f"hole_{hole_id}_box_{box_id}.tif"
+    if "hole_id" in box.attrs:
+        hole_id = identifier(box.attrs["hole_id"])
+        return f"hole_{hole_id}_box_{box_id}.tif"
+    return f"box_{box_id}.tif"
