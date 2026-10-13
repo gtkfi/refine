@@ -204,6 +204,40 @@ features outside wavelength coverage and interprets equal feature-range endpoint
 as a request to search the entire continuum range. It has no global strength
 threshold because troughs and peaks use different strength units.
 
+## Feature TIFF export
+
+Export one box to an explicit filename, or all boxes to separate files:
+
+```python
+features = vnswir_ds.feat.compute_features()
+features.spectral_features.sel(box=8).write.box_feature_tiff("features_box8.tif")
+paths = features.spectral_features.write.dataset_feature_tiff("feature_tiffs")
+```
+
+Each TIFF contains one band per feature and metric, named `<feature>_<metric>`.
+Values and data types are preserved. These are non-georeferenced TIFFs: no CRS
+or spatial transform is assigned.
+
+`box_feature_tiff` accepts a selected box or a length-one `box` dimension and
+keeps your filename. It replaces an existing file, matching the original writer.
+The old `tiff_features` name remains as a deprecated alias.
+
+`dataset_feature_tiff` creates the output directory and writes one box at a time.
+Names are `hole_<alias-or-id>_box_<id>.tif` when a scalar or per-box `hole`
+coordinate is present, using `hole_num_to_name` to resolve aliases. A `hole_id`
+coordinate is also supported; a scalar `hole_id` attribute denotes a shared
+hole when no hole coordinate is present. Without hole metadata, names are
+`box_<id>.tif`. Naming attributes are retained on computed feature DataArrays.
+Unsafe filename characters are replaced with underscores.
+
+Automatic naming requires an explicit `box` coordinate, including for a
+selected box. Refine's loaders supply this coordinate and generate IDs when
+none are provided. No positional IDs are invented during export.
+Dimensions, duplicate names after sanitization, and existing outputs are
+checked before writing. Existing files raise `FileExistsError` unless
+`overwrite=True`; duplicate names always raise `ValueError`. Returned paths
+follow input box order. A runtime write failure can leave partial output.
+
 # Machine learning
 
 The classifier wrapper is available as `from refine.ml import HGBClassifier`.
