@@ -247,7 +247,12 @@ class Feature:
         if "mask" in self._obj:
             ds["mask"] = self._obj["mask"].astype(bool)
         ds.attrs = self._obj.attrs
-        for name in ("hole_num_to_name", "hole_id"):
+        for name in (
+            "hole_num_to_name",
+            "hole_id",
+            "correct_origin",
+            "orientation_shallow_end",
+        ):
             if name in self._obj.attrs:
                 ds["spectral_features"].attrs[name] = self._obj.attrs[name]
         return ds

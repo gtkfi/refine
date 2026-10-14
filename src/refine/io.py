@@ -739,7 +739,7 @@ def open_dataset(
 
     Args:
         hdr_path (str | Path): Path to the hdr file
-        box_num (int, optional): Integer id for the corebox. Defaults to 0.
+        box_num (int, optional): Integer id for the corebox. Defaults to 1.
         hole_num (int | str | None, optional): Integer id or string alias for the drill hole. Defaults to None.
         mask_path (str | Path | None, optional): Path to the mask file. Defaults to None.
         mask_id (int | None, optional): Integer value used for masking. Defaults to None.
@@ -749,6 +749,8 @@ def open_dataset(
                        every nonzero integer value is preserved as a class ID.
         start_depth (float | None, optional): Start depth of the corebox. Defaults to None.
         end_depth (float | None, optional): End depth of the corebox. Defaults to None.
+        box_ids_provided (bool | None, optional): Whether box IDs were supplied
+            explicitly. Defaults to whether box_num was given.
         shallow_end (str, optional): Location of the shallow end, "top" or "bottom".
             Default "top" means the upper-left corner for a horizontal image
             and the upper-right corner for a vertical image. Orientation is
@@ -758,7 +760,9 @@ def open_dataset(
         FileNotFoundError: If .img or .dat sidecar files are not found.
 
     Returns:
-        xr.Dataset: Dataset that contains data from the single corebox.
+        xr.Dataset: Unpadded corebox in source orientation, with source dimensions
+            in the per-box original_lines and original_samples coordinates.
+            A boolean mask is included only when a mask is requested.
     """
     if shallow_end not in ("top", "bottom"):
         raise ValueError("shallow_end must be 'top' or 'bottom'")
@@ -852,7 +856,10 @@ def open_dataset(
     ds.attrs["box_ids_provided"] = bool(box_ids_provided)
     ds.attrs["shallow_end"] = shallow_end
 
-    return ds
+    return ds.assign_coords(
+        original_lines=("box", [img_shape.lines]),
+        original_samples=("box", [img_shape.samples]),
+    )
 
 
 def open_mfdataset(
@@ -866,7 +873,7 @@ def open_mfdataset(
     box_end_depths: list[float] | list[None] | None = None,
     hole_depths: list[tuple[float, float]] | None = None,
     shallow_end: str = "top",
-    size_mode: str = "crop",
+    size_mode: str = "pad",
 ) -> xr.Dataset:
     """Open multiple coreboxes as xarray dataset.
 
@@ -887,13 +894,22 @@ def open_mfdataset(
         shallow_end (str, optional): Shared "top" or "bottom" shallow-end location.
             Default "top" means upper left for horizontal images and upper right
             for vertical images. All images must have the same orientation.
-        size_mode (str, optional): "crop" (default) discards trailing line and
-            sample indices to match the smallest image; "pad" fills to the
-            largest image size with zeros away from the shallow corner.
+        size_mode (str, optional): "pad" (default) fills trailing spatial indices
+            to the largest image size with zeros; "crop" discards trailing
+            indices to match the smallest image permanently. Padding placement
+            is independent of shallow_end.
             Spatial axes stay as stored until the core accessor is used.
 
     Returns:
-        xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
+        xr.Dataset: Combined boxes in source orientation with per-box
+            original_lines and original_samples coordinates. In pad mode,
+            existing masks are padded with False. Boxes without supplied masks
+            receive True for source pixels and False for padding. Crop mode
+            retains supplied masks but does not generate missing ones.
+
+    Raises:
+        ValueError: Missing file_paths, invalid shallow_end or size_mode,
+            mismatched input list lengths, or mixed source orientations.
     """
     if file_paths is None:
         raise ValueError("Filepaths not given")
@@ -956,22 +972,23 @@ def open_mfdataset(
     else:
         max_lines = max(box.sizes["line"] for box in datasets)
         max_samples = max(box.sizes["sample"] for box in datasets)
-        vertical = next(iter(orientations))
-        pad_line_start = shallow_end == "bottom"
-        pad_sample_start = (vertical and shallow_end == "top") or (
-            not vertical and shallow_end == "bottom"
-        )
         padded = []
         for box in datasets:
             line_padding = max_lines - box.sizes["line"]
             sample_padding = max_samples - box.sizes["sample"]
+            if "mask" not in box:
+                box = box.assign(
+                    mask=xr.ones_like(box.reflectance.isel(wl=0, drop=True), dtype=bool)
+                )
             box = box.pad(
-                line=(line_padding, 0) if pad_line_start else (0, line_padding),
-                sample=(sample_padding, 0) if pad_sample_start else (0, sample_padding),
+                line=(0, line_padding),
+                sample=(0, sample_padding),
                 constant_values=0,
             )
             padded.append(
-                box.assign_coords(line=np.arange(max_lines), sample=np.arange(max_samples))
+                box.assign_coords(
+                    line=np.arange(max_lines), sample=np.arange(max_samples)
+                )
             )
         datasets = padded
 
@@ -998,7 +1015,7 @@ def open_dataset_from_csv(
     sep: str = ",",
     mask_id: int | None = None,
     shallow_end: str = "top",
-    size_mode: str = "crop",
+    size_mode: str = "pad",
 ) -> xr.Dataset:
     """
     Opens xarray dataset that is composed from multiple hyperspectral corebox images.
@@ -1013,12 +1030,19 @@ def open_dataset_from_csv(
         shallow_end (str, optional): Shared shallow-end location. Default "top"
             means upper left for horizontal images and upper right for vertical images.
             Specify it here for the whole dataset, not as a CSV column.
-        size_mode (str, optional): "crop" trailing indices (default) or "pad"
-            smaller images with zeros away from the shallow corner. All images
-            must have the same orientation.
+        size_mode (str, optional): "pad" trailing indices with zeros (default)
+            independently of shallow_end, or "crop" permanently to the smallest
+            image. All images must have the same orientation.
 
     Returns:
-        xr.Dataset: Xarray dataset composed from multiple hyperspectral corebox images.
+        xr.Dataset: Combined boxes as returned by open_mfdataset, retaining
+            original_lines and original_samples coordinates. In pad mode, masks
+            exclude padding; missing masks include all source pixels. Spatial
+            orientation remains unchanged until the core accessor is used.
+
+    Raises:
+        ValueError: A shallow_end CSV column, invalid loader options,
+            or mixed source orientations.
     """
     if "shallow_end" in pd.read_csv(input_csv, sep=sep, nrows=0).columns:
         raise ValueError("shallow_end must be provided once for the whole dataset, not in the CSV")

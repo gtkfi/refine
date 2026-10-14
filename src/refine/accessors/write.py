@@ -263,13 +263,35 @@ class WriteDataArray:
     def __init__(self, da: xr.DataArray) -> None:
         self._obj = da
 
-    def box_feature_tiff(self, filepath: str | Path) -> None:
+    def box_feature_tiff(
+        self,
+        filepath: str | Path,
+        *,
+        original_orientation: bool = True,
+        original_size: bool = True,
+    ) -> None:
         """Write one box to a TIFF with one named band per feature and metric.
 
         Accepts a selected box or a singleton ``box`` dimension. Multiple boxes
         must be exported with ``dataset_feature_tiff``. The caller's filename
         is preserved, and existing files are replaced as in the original writer.
         No CRS or spatial transform is assigned.
+
+        By default, restore source orientation and remove loader padding.
+        Set ``original_orientation=False`` to retain the current orientation,
+        and ``original_size=False`` to retain the current cropped/padded extent.
+        Discarded source pixels cannot be restored; requesting their original
+        size raises ValueError. Arrays without spatial metadata are unchanged.
+
+        Args:
+            filepath: Output TIFF filename. Its parent directory must exist.
+            original_orientation: Undo recorded core orientation. Defaults to True.
+            original_size: Remove loader padding. Defaults to True. False retains
+                the current cropped/padded extent, including when axes are swapped.
+
+        Raises:
+            ValueError: Invalid dimensions, multiple boxes, unsupported dtype,
+                invalid restoration metadata, or source size lost by cropping.
         """
         da = self._obj
         _validate_feature_tiff(da)
@@ -281,6 +303,7 @@ class WriteDataArray:
                 )
             da = da.isel(box=0)
 
+        da = _prepare_feature_tiff(da, original_orientation, original_size)
         stacked = da.stack(band=("feature", "metric"))
         stacked = stacked.transpose("band", "line", "sample")
 
@@ -304,7 +327,12 @@ class WriteDataArray:
                 dst.set_band_description(i, name)
 
     def dataset_feature_tiff(
-        self, directory: str | Path, *, overwrite: bool = False
+        self,
+        directory: str | Path,
+        *,
+        overwrite: bool = False,
+        original_orientation: bool = True,
+        original_size: bool = True,
     ) -> list[Path]:
         """Write each box in a feature DataArray to a separate TIFF.
 
@@ -318,9 +346,27 @@ class WriteDataArray:
         separately, and paths are returned in input order. Outputs have no CRS
         or spatial transform. Runtime write failures may leave partial output.
 
+        Source orientation and size are restored by default, as in
+        ``box_feature_tiff``. Either option can be disabled independently.
+        Restoration metadata is checked for all boxes before writing.
+
+        Args:
+            directory: Output directory, created with parents if needed.
+            overwrite: Replace existing output files. Defaults to False.
+            original_orientation: Undo recorded core orientation. Defaults to True.
+            original_size: Remove loader padding. Defaults to True. False retains
+                each box's current cropped/padded extent.
+
+        Returns:
+            list[Path]: Written TIFF paths in input box order.
+
         Raises:
-            ValueError: Invalid dimensions, identifiers, or duplicate filenames.
-            FileExistsError: An output exists and ``overwrite`` is false.
+            ValueError: Invalid dimensions, dtype, identifiers, output filepath,
+                duplicate filenames, invalid restoration metadata, or source size
+                lost by cropping.
+            FileExistsError: An output exists and overwrite is false, or an output
+                path is a directory even when overwrite is True.
+            NotADirectoryError: The output directory path is an existing file.
         """
         da = self._obj
         _validate_feature_tiff(da)
@@ -340,6 +386,7 @@ class WriteDataArray:
         paths = []
         for box_index in range(box_count):
             box = da.isel(box=box_index) if "box" in da.dims else da
+            _prepare_feature_tiff(box, original_orientation, original_size)
             paths.append(directory / _feature_tiff_filename(box))
         if len(set(paths)) != len(paths):
             raise ValueError("Box identifiers produce duplicate TIFF filenames.")
@@ -350,7 +397,11 @@ class WriteDataArray:
         directory.mkdir(parents=True, exist_ok=True)
         for box_index, path in enumerate(paths):
             box = da.isel(box=box_index) if "box" in da.dims else da
-            box.write.box_feature_tiff(path)
+            box.write.box_feature_tiff(
+                path,
+                original_orientation=original_orientation,
+                original_size=original_size,
+            )
         return paths
 
     def tiff_features(self, filepath: str | Path) -> None:
@@ -374,6 +425,89 @@ def _validate_feature_tiff(features: xr.DataArray) -> None:
         raise ValueError("Feature TIFF export requires nonempty dimensions.")
     if not rasterio.dtypes.check_dtype(features.dtype):
         raise ValueError(f"Unsupported TIFF dtype: {features.dtype}")
+
+
+def _prepare_feature_tiff(
+    box: xr.DataArray, original_orientation: bool, original_size: bool
+) -> xr.DataArray:
+    """Prepare one selected box lazily without modifying its input.
+
+    Validate source-size and orientation metadata only when restoration needs it.
+    Undo core flips/transposition if requested, then slice padding in the resulting
+    orientation. Keeping core orientation removes padding directly without an
+    undo/reapply cycle. Unmarked arrays without size metadata pass through.
+
+    Raises:
+        ValueError: Required metadata is invalid or incomplete, or requested
+            source dimensions exceed the available cropped extent.
+    """
+    oriented = bool(box.attrs.get("correct_origin", False))
+    if not original_size and not (original_orientation and oriented):
+        return box
+
+    names = ("original_lines", "original_samples")
+    present = [name in box.coords for name in names]
+    if not any(present) and not oriented:
+        return box
+    if not all(present):
+        raise ValueError(
+            "Spatial restoration requires original_lines and original_samples."
+        )
+    sizes = []
+    for name in names:
+        coord = box.coords[name]
+        if coord.ndim != 0 or coord.dtype.kind not in "iu":
+            raise ValueError(f"{name} must be a positive scalar integer for each box.")
+        value = int(coord.values.item())
+        if value <= 0:
+            raise ValueError(f"{name} must be a positive scalar integer for each box.")
+        sizes.append(value)
+    lines, samples = sizes
+    horizontal = lines <= samples
+    shallow_end = box.attrs.get("orientation_shallow_end")
+    if oriented and shallow_end not in ("top", "bottom"):
+        raise ValueError("Oriented arrays require orientation_shallow_end metadata.")
+
+    if original_orientation and oriented:
+        if horizontal:
+            box = (
+                box.rename({"line": "_line"})
+                .rename({"sample": "line"})
+                .rename({"_line": "sample"})
+            )
+            if shallow_end == "bottom":
+                box = box.isel(line=slice(None, None, -1), sample=slice(None, None, -1))
+        else:
+            dim = "sample" if shallow_end == "top" else "line"
+            box = box.isel({dim: slice(None, None, -1)})
+        oriented = False
+
+    if original_size:
+        target_lines, target_samples = (
+            (samples, lines) if oriented and horizontal else (lines, samples)
+        )
+        if target_lines > box.sizes["line"] or target_samples > box.sizes["sample"]:
+            raise ValueError(
+                "Cannot restore original size after cropping; use original_size=False."
+            )
+        padding_at_line_start = padding_at_sample_start = False
+        if oriented:
+            if horizontal:
+                padding_at_line_start = padding_at_sample_start = (
+                    shallow_end == "bottom"
+                )
+            else:
+                padding_at_line_start = shallow_end == "bottom"
+                padding_at_sample_start = shallow_end == "top"
+        box = box.isel(
+            line=slice(-target_lines, None)
+            if padding_at_line_start
+            else slice(0, target_lines),
+            sample=slice(-target_samples, None)
+            if padding_at_sample_start
+            else slice(0, target_samples),
+        )
+    return box
 
 
 def _feature_tiff_filename(box: xr.DataArray) -> str:

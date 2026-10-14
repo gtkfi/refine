@@ -101,6 +101,117 @@ def test_dataset_feature_tiff_values_and_aliases(tmp_path, box_features):
             )
 
 
+@pytest.mark.parametrize("shape", [(4, 2), (2, 4), (2, 2)])
+@pytest.mark.parametrize("shallow_end", ["top", "bottom"])
+@pytest.mark.parametrize("oriented", [False, True])
+@pytest.mark.parametrize("original_orientation", [False, True])
+@pytest.mark.parametrize("original_size", [False, True])
+def test_feature_tiff_spatial_round_trip(
+    tmp_path, shape, shallow_end, oriented, original_orientation, original_size
+):
+    import rasterio
+
+    image = np.arange(1, 1 + np.prod(shape), dtype=np.float32).reshape(shape)
+    padded = np.pad(image, ((0, 1), (0, 1)))
+    values = np.stack([padded, padded + 100])[:, None, None]
+    raw = xr.DataArray(
+        values,
+        dims=("box", "feature", "metric", "line", "sample"),
+        coords={
+            "box": [8, 9],
+            "feature": [2200],
+            "metric": ["strength"],
+            "original_lines": ("box", [shape[0], shape[0] + 1]),
+            "original_samples": ("box", [shape[1], shape[1] + 1]),
+        },
+        name="spectral_features",
+    ).chunk({"box": 1})
+    source = raw.to_dataset().assign(calibration=xr.DataArray(1))
+    source.attrs["shallow_end"] = "top"
+    if oriented:
+        source = source.core.orient_ds(shallow_end=shallow_end)
+    before = source.copy(deep=True)
+    features = source.spectral_features
+    paths = features.write.dataset_feature_tiff(
+        tmp_path / "all",
+        original_orientation=original_orientation,
+        original_size=original_size,
+    )
+    for index, path in enumerate(paths):
+        expected = values[index, 0, 0]
+        if original_size and index == 0:
+            expected = expected[: shape[0], : shape[1]]
+        if oriented and not original_orientation:
+            if shape[0] <= shape[1]:
+                if shallow_end == "bottom":
+                    expected = np.flip(expected, (0, 1))
+                expected = expected.T
+            else:
+                expected = np.flip(expected, 1 if shallow_end == "top" else 0)
+        with rasterio.open(path) as raster:
+            np.testing.assert_array_equal(raster.read(1), expected)
+            assert raster.dtypes == ("float32",)
+            assert raster.descriptions == ("2200_strength",)
+    single = tmp_path / "single.tif"
+    features.isel(box=0).write.box_feature_tiff(
+        single,
+        original_orientation=original_orientation,
+        original_size=original_size,
+    )
+    with rasterio.open(single) as raster, rasterio.open(paths[0]) as batch:
+        np.testing.assert_array_equal(raster.read(), batch.read())
+    xr.testing.assert_identical(source, before)
+    assert "correct_origin" not in raw.attrs
+
+
+@pytest.mark.parametrize("oriented", [False, True])
+def test_feature_tiff_cropped_size_preflight(tmp_path, box_features, oriented):
+    import rasterio
+
+    features = box_features.assign_coords(
+        original_lines=("box", [2, 3]),
+        original_samples=("box", [2, 4]),
+    )
+    if oriented:
+        features = features.to_dataset().core.orient_ds().spectral_features
+    directory = tmp_path / "cropped"
+    with pytest.raises(ValueError, match="original_size=False"):
+        features.write.dataset_feature_tiff(directory)
+    assert not directory.exists()
+    paths = features.write.dataset_feature_tiff(directory, original_size=False)
+    with rasterio.open(paths[1]) as raster:
+        assert raster.shape == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "invalid", ["missing", "negative", "float", "nonscalar", "orientation"]
+)
+def test_feature_tiff_rejects_invalid_spatial_metadata(tmp_path, box_features, invalid):
+    features = box_features.assign_coords(
+        original_lines=("box", [2, 2]),
+        original_samples=("box", [2, 2]),
+    )
+    if invalid == "missing":
+        features = features.drop_vars("original_samples")
+    elif invalid == "negative":
+        features = features.assign_coords(original_lines=("box", [2, -1]))
+    elif invalid == "float":
+        features = features.assign_coords(original_lines=("box", [2.0, 2.0]))
+    elif invalid == "nonscalar":
+        features = features.assign_coords(original_lines=("line", [2, 2]))
+    else:
+        features.attrs["correct_origin"] = True
+    directory = tmp_path / "invalid"
+    with pytest.raises(ValueError):
+        features.write.dataset_feature_tiff(directory)
+    assert not directory.exists()
+    features.write.dataset_feature_tiff(
+        directory,
+        original_orientation=False,
+        original_size=False,
+    )
+
+
 def test_dataset_feature_tiff_box_names_and_selected_box(tmp_path, box_features):
     assert [
         path.name for path in box_features.write.dataset_feature_tiff(tmp_path / "all")

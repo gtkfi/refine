@@ -86,7 +86,7 @@ filepath = '../../../hypedata/SOKLI-267/VN-SWIR/Extracted Image/SOKLI-267_5_extr
 corebox5 = io.open_dataset(filepath, mask_id=255)
 ```
 
-Core boxes keep the original image axes when read. Core accessor operations orient them so the shallowest run starts at the upper left and runs down the `line` dimension. By default, `shallow_end="top"` assumes the shallow corner is top-left in a horizontal image or top-right in a vertical image. For a box whose shallow end is on the bottom edge, pass `shallow_end="bottom"`. The value is stored in dataset attributes. Image dimensions determine the long axis, so check the orientation of nearly square boxes before computing depth.
+Core boxes keep the original image axes when read. Core accessor operations orient them so the shallow source corner faces the upper left and the first run proceeds down the `line` dimension. Retained padding can offset that corner from pixel `(0, 0)`. By default, `shallow_end="top"` assumes the shallow corner is top-left in a horizontal image or top-right in a vertical image. For a box whose shallow end is on the bottom edge, pass `shallow_end="bottom"`. The value is stored in dataset attributes. Source dimensions determine the long axis, so check the orientation of nearly square boxes before computing depth.
 
 In the case of multifile dataset, e.g., dataset consisting from coreboxes belongin to one or more drill holes the `.hdr` files can be searched with the helper function `select_files`.
 The funtion takes the path to the root folder that contains hyperspectral data and it then searches all `.hdr` files belongin to the root folder or it's subfolders.
@@ -111,7 +111,20 @@ If `box_nums` is not given, they will be generated automatically for the inputte
 vnswir_ds = io.open_mfdataset(vnswir_paths, mask_id=255)
 ```
 
-For multiple boxes, all images must have the same orientation and share one `shallow_end` value; lists and per-row CSV values are not supported. By default, `open_mfdataset` crops trailing `line` and `sample` indices to the smallest image size. Set `size_mode="pad"` to retain the largest size by filling smaller images with zeros away from the shallow corner instead. `open_dataset_from_csv` accepts the same options.
+For multiple boxes, all images must have the same orientation and share one `shallow_end` value; lists and per-row CSV values are not supported. By default, `open_mfdataset` preserves every source pixel and pads the trailing ends of `line` and `sample` to the largest image size with zeros, independently of `shallow_end`. The boolean `mask` excludes padded pixels; when no mask is supplied, source pixels are included. Set `size_mode="crop"` to discard trailing indices to match the smallest image instead. `open_dataset_from_csv` accepts the same options.
+
+Raw-image statistics do not automatically apply the Dataset's separate `mask`.
+Mask raw DataArrays explicitly to exclude padding and other masked pixels:
+
+```python
+image = vnswir_ds.reflectance.sel(wl=800, method="nearest")
+image.where(vnswir_ds.mask).stats.box_stats()
+```
+
+Computed spectral features already apply the mask, so their excluded pixels
+are `NaN` and are ignored by the statistics accessor.
+
+Single- and multi-box loaders retain source dimensions in the per-box coordinates `original_lines` and `original_samples`. Core orientation preserves these coordinates and records `correct_origin=True` and the effective `orientation_shallow_end`, including an explicit override. Accessing the core accessor does not reorient the source dataset in place.
 
 
 
@@ -217,6 +230,29 @@ paths = features.spectral_features.write.dataset_feature_tiff("feature_tiffs")
 Each TIFF contains one band per feature and metric, named `<feature>_<metric>`.
 Values and data types are preserved. These are non-georeferenced TIFFs: no CRS
 or spatial transform is assigned.
+
+Both writers default to `original_orientation=True, original_size=True`:
+each box is returned to its source orientation and loader-added padding is
+removed. Original dimensions and orientation metadata are retained on computed
+feature DataArrays. Input arrays are not modified.
+
+The options are independent. Set `original_orientation=False` to write the
+current orientation, removing padding in that orientation when requested.
+Set `original_size=False` to retain the current cropped or padded extent;
+undoing a transpose may swap height and width but does not change the pixel
+count. Set both options to `False` to write arrays exactly as supplied:
+
+```python
+paths = features.spectral_features.write.dataset_feature_tiff(
+  "working_layout_tiffs", original_orientation=False, original_size=False
+)
+```
+
+Explicit cropping discards pixels permanently. If a box is smaller than its
+recorded source size, `original_size=True` raises `ValueError`; use
+`original_size=False` to export its current extent. Arrays without Refine
+spatial metadata are written as supplied. Invalid or incomplete restoration
+metadata raises `ValueError` before writing any boxes.
 
 `box_feature_tiff` accepts a selected box or a length-one `box` dimension and
 keeps your filename. It replaces an existing file, matching the original writer.

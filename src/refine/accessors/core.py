@@ -7,7 +7,9 @@ from skimage.morphology import disk, erosion, opening
 
 
 def _flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
-    """Flips the chosen dimension for all of the data variables.
+    """Flip pixel data along a dimension, leaving coordinate labels unchanged.
+
+    Variables without the chosen dimension are left unchanged.
 
     Args:
         ds (xr.Dataset): Dataset to flip dimension for.
@@ -17,18 +19,22 @@ def _flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
         xr.Dataset: Dataset with flipped dimension.
     """
     flipped_ds = ds.map(
-        lambda var: var.copy(data=da.flip(var.data, axis=var.get_axis_num(dim)))
+        lambda var: (
+            var.copy(data=da.flip(var.data, axis=var.get_axis_num(dim)))
+            if dim in var.dims
+            else var
+        )
     )
 
     return flipped_ds
 
 
 def _orient_ds(ds: xr.Dataset, shallow_end: str | None = None) -> xr.Dataset:
-    """Orient a core box so its first run starts at the upper left and runs down.
+    """Orient core boxes so their first run proceeds down the line dimension.
 
-    Orients core box so that start depth location (corner of the corebox) sits
-    in the origin when corebox is displayed with the standard computer graphics convention
-    where image origin is on the upper-left corner.
+    The shallow source corner faces the upper left. Loader padding is retained
+    and may move to leading edges after flips, so that corner need not be at
+    pixel (0, 0). The input dataset is not modified.
 
     Args:
         ds (xr.Dataset): Dataset to orient.
@@ -37,7 +43,17 @@ def _orient_ds(ds: xr.Dataset, shallow_end: str | None = None) -> xr.Dataset:
             right for a vertical image.
 
     Returns:
-        xr.Dataset: Dataset where origin corresponds to start depth location.
+        xr.Dataset: Oriented dataset retaining original_lines and
+            original_samples coordinates. Missing source dimensions are recorded
+            from the input sizes. Dataset and spatial-variable attributes record
+            correct_origin=True and the effective orientation_shallow_end.
+
+    Raises:
+        ValueError: Invalid shallow_end or mixed source orientations.
+
+    Notes:
+        A dataset already marked correct_origin is returned unchanged, even if
+        a different shallow_end is supplied.
     """
     if ds.attrs.get("correct_origin", False):
         return ds
@@ -47,9 +63,18 @@ def _orient_ds(ds: xr.Dataset, shallow_end: str | None = None) -> xr.Dataset:
     if shallow_end not in ("top", "bottom"):
         raise ValueError("shallow_end must be 'top' or 'bottom'")
 
-    box_orientation = (
-        "vertical" if ds.sizes["line"] > ds.sizes["sample"] else "horizontal"
-    )
+    for dim in ("line", "sample"):
+        name = f"original_{dim}s"
+        if name not in ds.coords:
+            value = ds.sizes[dim]
+            coord = (
+                ("box", np.full(ds.sizes["box"], value)) if "box" in ds.dims else value
+            )
+            ds = ds.assign_coords({name: coord})
+    vertical = np.asarray(ds.original_lines > ds.original_samples)
+    if np.any(vertical != vertical.flat[0]):
+        raise ValueError("All images must have the same orientation")
+    box_orientation = "vertical" if vertical.flat[0] else "horizontal"
 
     if box_orientation == "horizontal":
         if shallow_end == "bottom":
@@ -63,7 +88,15 @@ def _orient_ds(ds: xr.Dataset, shallow_end: str | None = None) -> xr.Dataset:
     else:
         ds = _flip_dim(ds, "sample" if shallow_end == "top" else "line")
 
-    ds = ds.assign_attrs(correct_origin=True)
+    metadata = {"correct_origin": True, "orientation_shallow_end": shallow_end}
+    ds = ds.assign_attrs(metadata)
+    ds = ds.assign(
+        {
+            name: var.assign_attrs(metadata)
+            for name, var in ds.data_vars.items()
+            if {"line", "sample"}.issubset(var.dims)
+        }
+    )
 
     return ds
 
@@ -713,11 +746,10 @@ class Core:
         return ds
 
     def orient_ds(self, shallow_end: str | None = None) -> xr.Dataset:
-        """Orients corebox based on start depth location of the box.
+        """Return core boxes oriented with the first run down the line axis.
 
-        Orients core box so that start depth location (corner of the corebox) sits
-        in the origin when corebox is displayed with the standard computer graphics convention
-        where image origin is on the upper-left corner.
+        The shallow source corner faces the upper left, but retained padding
+        can offset it from pixel (0, 0). The source dataset is not modified.
 
         Args:
             shallow_end (str | None): Override the stored shallow-end location.
@@ -725,7 +757,16 @@ class Core:
                 upper right for a vertical image.
 
         Returns:
-            xr.Dataset: Dataset where origin corresponds to start depth location.
+            xr.Dataset: Oriented dataset with original_lines and original_samples
+                coordinates. Dataset and spatial variables record correct_origin
+                and the effective orientation_shallow_end for reversible export.
+
+        Raises:
+            ValueError: Invalid shallow_end or mixed source orientations.
+
+        Notes:
+            Already-oriented datasets are returned unchanged; a new shallow_end
+            does not reorient them.
         """
         ds = self._source
         oriented_ds = _orient_ds(ds, shallow_end=shallow_end)

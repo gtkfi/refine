@@ -284,7 +284,13 @@ def test_compute_feature_matches_batch(
             ),
             "mask": (("box", "line", "sample"), [[[True, False]]]),
         },
-        coords={"wl": wl, "sample": [0, 1], "depth": ("sample", [1.0, 2.0])},
+        coords={
+            "wl": wl,
+            "sample": [0, 1],
+            "depth": ("sample", [1.0, 2.0]),
+            "original_lines": ("box", [1]),
+            "original_samples": ("box", [2]),
+        },
         attrs={"hole": "test-hole", "hole_num_to_name": {1: "SOKLI-267"}},
     )
     if lazy:
@@ -329,10 +335,64 @@ def test_compute_feature_matches_batch(
     assert single.association.item() == ["Biotite", "Chlorite"]
     assert single.attrs == ds.attrs
     assert single.spectral_features.attrs["hole_num_to_name"] == {1: "SOKLI-267"}
+    xr.testing.assert_equal(single.spectral_features.original_lines, ds.original_lines)
+    xr.testing.assert_equal(
+        single.spectral_features.original_samples, ds.original_samples
+    )
     xr.testing.assert_equal(single["mask"], ds["mask"])
     assert single.spectral_features.sel(metric="position").isel(
         sample=0
     ).compute().item() == pytest.approx(2202)
+
+
+@pytest.mark.parametrize("shape", [(3, 2), (2, 3)])
+@pytest.mark.parametrize("shallow_end", ["top", "bottom"])
+def test_oriented_feature_metadata_and_padding_export(tmp_path, shape, shallow_end):
+    import rasterio
+
+    wl = np.array([2100.0, 2190.0, 2200.0, 2210.0, 2250.0])
+    spectrum = 0.5 * (1 - np.maximum(0.0, 0.2 - 0.001 * (wl - 2202.0) ** 2))
+    reflectance = np.broadcast_to(spectrum, (*shape, wl.size))
+    ds = xr.Dataset(
+        {
+            "reflectance": (
+                ("box", "line", "sample", "wl"),
+                np.pad(reflectance, ((0, 1), (0, 1), (0, 0)))[None],
+            ),
+            "mask": (
+                ("box", "line", "sample"),
+                np.pad(np.ones(shape, bool), ((0, 1), (0, 1)))[None],
+            ),
+        },
+        coords={
+            "wl": wl,
+            "box": [8],
+            "original_lines": ("box", [shape[0]]),
+            "original_samples": ("box", [shape[1]]),
+        },
+        attrs={"shallow_end": "top"},
+    ).chunk({"box": 1})
+    before = ds.copy(deep=True)
+    oriented = ds.core.orient_ds(shallow_end=shallow_end)
+    features = oriented.feat.compute_feature(
+        (2100, 2250), (2190, 2210), feature_id=2200
+    )
+    array = features.spectral_features
+    assert array.attrs["correct_origin"] is True
+    assert array.attrs["orientation_shallow_end"] == shallow_end
+    xr.testing.assert_equal(array.original_lines, ds.original_lines)
+    xr.testing.assert_equal(array.original_samples, ds.original_samples)
+    strengths = array.sel(metric="strength").compute().values[0, 0]
+    mask = oriented.mask.compute().values[0]
+    assert np.isnan(strengths[~mask]).all()
+    np.testing.assert_allclose(strengths[mask], 0.2)
+    paths = array.write.dataset_feature_tiff(tmp_path / "features")
+    with rasterio.open(paths[0]) as raster:
+        assert raster.shape == shape
+        np.testing.assert_allclose(raster.read(1), 0.2)
+        np.testing.assert_allclose(raster.read(2), 2202)
+    xr.testing.assert_identical(ds, before)
+    xr.testing.assert_identical(oriented.core.orient_ds(), oriented)
 
 
 @pytest.mark.parametrize(

@@ -495,11 +495,13 @@ def test_readers_preserve_raw_boxes_and_orient_on_demand(tmp_path):
     single = open_dataset(paths[0], mask_path=mask_path, roi_path=roi_path)
     np.testing.assert_array_equal(single.reflectance.values[0, :, :, 0], images[0])
     oriented_single = single.core.orient_ds()
-    np.testing.assert_array_equal(oriented_single.reflectance.values[0, :, :, 0], expected)
+    np.testing.assert_array_equal(
+        oriented_single.reflectance.values[0, :, :, 0], expected
+    )
     np.testing.assert_array_equal(oriented_single.mask.values[0], expected > 4)
     np.testing.assert_array_equal(oriented_single.roi.values[0], expected)
 
-    combined = open_mfdataset(file_paths=paths)
+    combined = open_mfdataset(file_paths=paths, size_mode="crop")
     assert "correct_origin" not in combined.attrs
     assert "shallow_end" not in combined.coords
     assert combined.attrs["shallow_end"] == "top"
@@ -517,26 +519,31 @@ def test_readers_preserve_raw_boxes_and_orient_on_demand(tmp_path):
     padded = open_mfdataset(file_paths=paths, size_mode="pad")
     assert padded.sizes["line"] == 5
     assert padded.sizes["sample"] == 3
-    np.testing.assert_array_equal(padded.reflectance.values[0, :4, 1:, 0], images[0])
+    np.testing.assert_array_equal(padded.reflectance.values[0, :4, :2, 0], images[0])
     assert not padded.reflectance.values[0, 4, :, 0].any()
-    assert not padded.reflectance.values[0, :, 0, 0].any()
+    assert not padded.reflectance.values[0, :, 2, 0].any()
     np.testing.assert_array_equal(
-        padded.core.orient_ds().reflectance.values[0, :4, :2, 0], expected
+        padded.core.orient_ds().reflectance.values[0, :4, 1:, 0], expected
     )
-    assert "raw_lines" not in padded.coords
-    assert "raw_samples" not in padded.coords
+    np.testing.assert_array_equal(padded.original_lines, [4, 4, 5, 5])
+    np.testing.assert_array_equal(padded.original_samples, [2, 2, 2, 3])
+    assert padded.mask.dtype == bool
+    assert not padded.mask.values[0, 4, :].any()
+    assert not padded.mask.values[0, :, 2].any()
+    np.testing.assert_array_equal(open_mfdataset(paths).reflectance, padded.reflectance)
 
     broadcast = open_mfdataset(file_paths=[paths[1]], shallow_end="bottom")
     assert broadcast.attrs["shallow_end"] == "bottom"
     np.testing.assert_array_equal(
-        broadcast.core.orient_ds().reflectance.values[0, :, :, 0], np.flipud(np.fliplr(expected))
+        broadcast.core.orient_ds().reflectance.values[0, :, :, 0],
+        np.flipud(np.fliplr(expected)),
     )
 
     csv_path = tmp_path / "boxes.csv"
     pd.DataFrame(
         {"hdr_path": paths, "hole_num": [1] * 4, "box_num": range(1, 5)}
     ).to_csv(csv_path, index=False)
-    from_csv = open_dataset_from_csv(csv_path)
+    from_csv = open_dataset_from_csv(csv_path, size_mode="crop")
     assert from_csv.attrs["shallow_end"] == "top"
     np.testing.assert_array_equal(
         from_csv.reflectance.values, combined.reflectance.values
@@ -545,8 +552,10 @@ def test_readers_preserve_raw_boxes_and_orient_on_demand(tmp_path):
         from_csv.core.orient_ds().reflectance.values,
         combined_oriented.reflectance.values,
     )
-    from_csv_padded = open_dataset_from_csv(csv_path, size_mode="pad")
-    np.testing.assert_array_equal(from_csv_padded.reflectance.values, padded.reflectance.values)
+    from_csv_padded = open_dataset_from_csv(csv_path)
+    np.testing.assert_array_equal(
+        from_csv_padded.reflectance.values, padded.reflectance.values
+    )
 
 
 def test_open_mfdataset_sizes_horizontal_images(tmp_path):
@@ -557,7 +566,7 @@ def test_open_mfdataset_sizes_horizontal_images(tmp_path):
         for index, image in enumerate((first, second))
     ]
 
-    cropped = open_mfdataset(paths)
+    cropped = open_mfdataset(paths, size_mode="crop")
     np.testing.assert_array_equal(cropped.reflectance.values[0, :, :, 0], first)
     np.testing.assert_array_equal(cropped.reflectance.values[1, :, :, 0], first)
     assert cropped.core.orient_ds().sizes["line"] == 4
@@ -572,16 +581,21 @@ def test_open_mfdataset_sizes_horizontal_images(tmp_path):
     ("shape", "shallow_end"),
     [((4, 2), "top"), ((4, 2), "bottom"), ((2, 4), "top"), ((2, 4), "bottom")],
 )
-def test_pad_keeps_shallow_edge_aligned(tmp_path, shape, shallow_end):
+def test_pad_uses_trailing_edges(tmp_path, shape, shallow_end):
     image = np.arange(1, 1 + np.prod(shape), dtype=np.uint8).reshape(shape)
     larger = np.ones((shape[0] + 1, shape[1] + 1), dtype=np.uint8)
-    paths = [_write_test_box(tmp_path, "small", image), _write_test_box(tmp_path, "large", larger)]
+    paths = [
+        _write_test_box(tmp_path, "small", image),
+        _write_test_box(tmp_path, "large", larger),
+    ]
 
-    oriented = open_mfdataset(paths, shallow_end=shallow_end, size_mode="pad").core.orient_ds()
-    original = open_dataset(paths[0], shallow_end=shallow_end).core.orient_ds()
-    expected = np.pad(original.reflectance.values[0, :, :, 0], ((0, 1), (0, 1)))
+    padded = open_mfdataset(paths, shallow_end=shallow_end)
+    expected = np.pad(image, ((0, 1), (0, 1)))
 
-    np.testing.assert_array_equal(oriented.reflectance.values[0, :, :, 0], expected)
+    np.testing.assert_array_equal(padded.reflectance.values[0, :, :, 0], expected)
+    np.testing.assert_array_equal(
+        padded.mask.values[0], np.pad(np.ones(shape, bool), ((0, 1), (0, 1)))
+    )
 
 
 @pytest.mark.parametrize("size_mode", ["crop", "pad"])
