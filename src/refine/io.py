@@ -741,10 +741,12 @@ def open_dataset(
         hdr_path (str | Path): Path to the hdr file
         box_num (int, optional): Integer id for the corebox. Defaults to 1.
         hole_num (int | str | None, optional): Integer id or string alias for the drill hole. Defaults to None.
-        mask_path (str | Path | None, optional): Path to the mask file. Defaults to None.
-        mask_id (int | None, optional): Integer value used for masking. Defaults to None.
-                                        If mask_path is None and mask_id is provided, will search for
-                                        a .png file with matching name in the same directory as the hdr_path.
+        mask_path (str | Path | None, optional): Path to a mask image with the
+            same spatial dimensions as the spectral image. Defaults to None.
+        mask_id (int | None, optional): Image value identifying valid pixels in
+            the boolean mask. Defaults to 255 when mask_path is supplied.
+            If only mask_id is supplied, read the PNG beside hdr_path with the
+            same filename stem. With neither argument, no mask is loaded.
         roi_path (str | Path | None, optional): Path to the ROI image. Pixel value 0 means no ROI;
                        every nonzero integer value is preserved as a class ID.
         start_depth (float | None, optional): Start depth of the corebox. Defaults to None.
@@ -757,12 +759,16 @@ def open_dataset(
             applied only when using the core accessor.
 
     Raises:
-        FileNotFoundError: If .img or .dat sidecar files are not found.
+        FileNotFoundError: The spectral image or a requested mask or ROI file
+            is not found.
+        ValueError: Invalid shallow_end or depth interval, or a mask or ROI
+            image whose dimensions do not match the spectral image.
 
     Returns:
-        xr.Dataset: Unpadded corebox in source orientation, with source dimensions
-            in the per-box original_lines and original_samples coordinates.
-            A boolean mask is included only when a mask is requested.
+        xr.Dataset: One box with Dask-backed reflectance in input-file orientation
+            and dimensions. The original_lines and original_samples coordinates
+            record those dimensions for image export. Requested mask and ROI
+            images are included as spatial variables.
     """
     if shallow_end not in ("top", "bottom"):
         raise ValueError("shallow_end must be 'top' or 'bottom'")
@@ -873,20 +879,24 @@ def open_mfdataset(
     box_end_depths: list[float] | list[None] | None = None,
     hole_depths: list[tuple[float, float]] | None = None,
     shallow_end: str = "top",
-    size_mode: str = "pad",
 ) -> xr.Dataset:
-    """Open multiple coreboxes as xarray dataset.
+    """Open corebox images and concatenate them along the box dimension.
 
-    Opens xarray dataset that is composed from multiple hyperspectral corebox images.
-    Integer IDs or string aliases can be given to identify each corebox uniquely
-    (e.g., hole=10 or hole="DDH1", box=3).
+    Input lists correspond by position. Images are cropped from pixel (0, 0)
+    to the smallest line and sample counts across the inputs; trailing rows and
+    columns outside that rectangle are discarded. Equal-sized inputs retain
+    their full extent. All images must have the same orientation.
 
     Args:
         file_paths (list[str | Path] | None, optional): List of filepaths to ENVI .hdr files. Defaults to None.
         box_nums (list[int] | list[None] | None, optional): List of corresponding corebox ids. Defaults to None.
         hole_nums (list[int | str] | list[None] | None, optional): List of corresponding hole ids or aliases. Defaults to None.
-        mask_id (int | None, optional): Integer value that is selected for masking. Defaults to None.
-        mask_paths (list[str | Path] | list[None] | None, optional): List of corresponding mask paths. Defaults to None.
+        mask_id (int | None, optional): Image value identifying valid mask pixels.
+            If supplied without a mask path, read the PNG beside each ENVI header
+            with the same filename stem. Defaults to None.
+        mask_paths (list[str | Path] | list[None] | None, optional): Corresponding
+            mask image paths. A supplied path uses mask_id, or 255 if it is None.
+            See open_dataset for mask-loading behavior. Defaults to None.
         roi_paths (list[str | Path] | list[None] | None, optional): List of corresponding ROI paths. Defaults to None.
         box_start_depths (list[float] | list[None] | None, optional): List of corresponding start depths for each corebox. Defaults to None.
         box_end_depths (list[float] | list[None] | None, optional): List of corresponding end depths for each corebox. Defaults to None.
@@ -894,21 +904,15 @@ def open_mfdataset(
         shallow_end (str, optional): Shared "top" or "bottom" shallow-end location.
             Default "top" means upper left for horizontal images and upper right
             for vertical images. All images must have the same orientation.
-        size_mode (str, optional): "pad" (default) fills trailing spatial indices
-            to the largest image size with zeros; "crop" discards trailing
-            indices to match the smallest image permanently. Padding placement
-            is independent of shallow_end.
-            Spatial axes stay as stored until the core accessor is used.
 
     Returns:
-        xr.Dataset: Combined boxes in source orientation with per-box
-            original_lines and original_samples coordinates. In pad mode,
-            existing masks are padded with False. Boxes without supplied masks
-            receive True for source pixels and False for padding. Crop mode
-            retains supplied masks but does not generate missing ones.
+        xr.Dataset: Combined boxes with Dask-backed reflectance on the shared
+            cropped grid. Per-box original_lines and original_samples coordinates
+            retain input-file dimensions for image export. Spatial orientation
+            remains unchanged until a core accessor operation orients the data.
 
     Raises:
-        ValueError: Missing file_paths, invalid shallow_end or size_mode,
+        ValueError: Missing file_paths, invalid shallow_end,
             mismatched input list lengths, or mixed source orientations.
     """
     if file_paths is None:
@@ -920,8 +924,6 @@ def open_mfdataset(
 
     if shallow_end not in ("top", "bottom"):
         raise ValueError("shallow_end must be 'top' or 'bottom'")
-    if size_mode not in ("crop", "pad"):
-        raise ValueError("size_mode must be 'crop' or 'pad'")
 
     none_list = [None] * len(file_paths)
     raw_hole_nums = none_list if hole_nums is None else list(hole_nums)
@@ -962,35 +964,12 @@ def open_mfdataset(
     orientations = {box.sizes["line"] > box.sizes["sample"] for box in datasets}
     if len(orientations) > 1:
         raise ValueError("All images must have the same orientation")
-    if size_mode == "crop":
-        min_lines = min(box.sizes["line"] for box in datasets)
-        min_samples = min(box.sizes["sample"] for box in datasets)
-        datasets = [
-            box.isel(line=slice(0, min_lines), sample=slice(0, min_samples))
-            for box in datasets
-        ]
-    else:
-        max_lines = max(box.sizes["line"] for box in datasets)
-        max_samples = max(box.sizes["sample"] for box in datasets)
-        padded = []
-        for box in datasets:
-            line_padding = max_lines - box.sizes["line"]
-            sample_padding = max_samples - box.sizes["sample"]
-            if "mask" not in box:
-                box = box.assign(
-                    mask=xr.ones_like(box.reflectance.isel(wl=0, drop=True), dtype=bool)
-                )
-            box = box.pad(
-                line=(0, line_padding),
-                sample=(0, sample_padding),
-                constant_values=0,
-            )
-            padded.append(
-                box.assign_coords(
-                    line=np.arange(max_lines), sample=np.arange(max_samples)
-                )
-            )
-        datasets = padded
+    min_lines = min(box.sizes["line"] for box in datasets)
+    min_samples = min(box.sizes["sample"] for box in datasets)
+    datasets = [
+        box.isel(line=slice(0, min_lines), sample=slice(0, min_samples))
+        for box in datasets
+    ]
 
     ds = cast(xr.Dataset, xr.concat(datasets, dim="box", join="outer"))
     if "roi" in ds:
@@ -1015,30 +994,30 @@ def open_dataset_from_csv(
     sep: str = ",",
     mask_id: int | None = None,
     shallow_end: str = "top",
-    size_mode: str = "pad",
 ) -> xr.Dataset:
-    """
-    Opens xarray dataset that is composed from multiple hyperspectral corebox images.
+    """Open corebox images listed in a CSV using open_mfdataset.
+
+    Images are cropped to the smallest shared line and sample counts, retaining
+    the rectangle starting at pixel (0, 0). All images must have the same
+    orientation.
 
     Args:
         input_csv (str | Path): Path to .csv file with required columns 'hdr_path', 'hole_num',
-            'box_num' and optional columns 'mask_path' and 'roi_path'. If no mask paths are defined and a mask_id
-            is set, will match each .hdr file to a .png file of the same name if able.
+            'box_num' and optional columns 'mask_path' and 'roi_path'.
         sep (str, optional): Separator to use when reading .csv. Default is ','.
-        mask_id (int | None, optional): Integer value that is selected for masking. Defaults to 255 for
-            .hdr files that have corresponding mask paths set, otherwise None.
+        mask_id (int | None, optional): Image value identifying valid mask pixels.
+            Defaults to 255 for rows with a mask_path. If supplied for a row
+            without a mask_path, read the PNG beside its header with the same
+            filename stem. Requested mask files must exist.
         shallow_end (str, optional): Shared shallow-end location. Default "top"
             means upper left for horizontal images and upper right for vertical images.
             Specify it here for the whole dataset, not as a CSV column.
-        size_mode (str, optional): "pad" trailing indices with zeros (default)
-            independently of shallow_end, or "crop" permanently to the smallest
-            image. All images must have the same orientation.
 
     Returns:
-        xr.Dataset: Combined boxes as returned by open_mfdataset, retaining
-            original_lines and original_samples coordinates. In pad mode, masks
-            exclude padding; missing masks include all source pixels. Spatial
-            orientation remains unchanged until the core accessor is used.
+        xr.Dataset: Combined boxes with Dask-backed reflectance on the shared
+            cropped grid. Per-box original_lines and original_samples coordinates
+            retain input-file dimensions for image export. Spatial orientation
+            remains unchanged until a core accessor operation orients the data.
 
     Raises:
         ValueError: A shallow_end CSV column, invalid loader options,
@@ -1065,5 +1044,4 @@ def open_dataset_from_csv(
         mask_paths=mask_paths,
         roi_paths=roi_paths,
         shallow_end=shallow_end,
-        size_mode=size_mode,
     )

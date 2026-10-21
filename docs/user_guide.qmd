@@ -111,7 +111,7 @@ If `box_nums` is not given, they will be generated automatically for the inputte
 vnswir_ds = io.open_mfdataset(vnswir_paths, mask_id=255)
 ```
 
-For multiple boxes, all images must have the same orientation and share one `shallow_end` value; lists and per-row CSV values are not supported. By default, `open_mfdataset` preserves every source pixel and pads the trailing ends of `line` and `sample` to the largest image size with zeros, independently of `shallow_end`. The boolean `mask` excludes padded pixels; when no mask is supplied, source pixels are included. Set `size_mode="crop"` to discard trailing indices to match the smallest image instead. `open_dataset_from_csv` accepts the same options.
+For multiple boxes, all images must have the same orientation and share one `shallow_end` value; lists and per-row CSV values are not supported. `open_mfdataset` and `open_dataset_from_csv` crop trailing `line` and `sample` indices to the smallest shared image dimensions, independently of `shallow_end`. Equal-sized images are unchanged. To retain every source pixel across unequal images, pad the input images and their masks to equal dimensions before loading, excluding padding in the masks. The loaders no longer accept `size_mode`.
 
 Raw-image statistics do not automatically apply the Dataset's separate `mask`.
 Mask raw DataArrays explicitly to exclude padding and other masked pixels:
@@ -228,16 +228,18 @@ paths = features.spectral_features.write.dataset_feature_tiff("feature_tiffs")
 ```
 
 Each TIFF contains one band per feature and metric, named `<feature>_<metric>`.
-Values and data types are preserved. These are non-georeferenced TIFFs: no CRS
+Values and data types are preserved unless NaN padding requires integer arrays
+to be promoted to float64. These are non-georeferenced TIFFs: no CRS
 or spatial transform is assigned.
 
 Both writers default to `original_orientation=True, original_size=True`:
-each box is returned to its source orientation and loader-added padding is
-removed. Original dimensions and orientation metadata are retained on computed
+each box is returned to its source orientation and its own input-file dimensions.
+Cropped trailing regions are filled with NaN, recorded as NoData in floating
+TIFFs; existing excess padding is trimmed. Original dimensions and orientation metadata are retained on computed
 feature DataArrays. Input arrays are not modified.
 
 The options are independent. Set `original_orientation=False` to write the
-current orientation, removing padding in that orientation when requested.
+current orientation, restoring dimensions in that orientation when requested.
 Set `original_size=False` to retain the current cropped or padded extent;
 undoing a transpose may swap height and width but does not change the pixel
 count. Set both options to `False` to write arrays exactly as supplied:
@@ -248,9 +250,9 @@ paths = features.spectral_features.write.dataset_feature_tiff(
 )
 ```
 
-Explicit cropping discards pixels permanently. If a box is smaller than its
-recorded source size, `original_size=True` raises `ValueError`; use
-`original_size=False` to export its current extent. Arrays without Refine
+Cropping discards measurements permanently: output padding restores the image
+extent, not those measurements. Use `original_size=False` for patch-sized exports
+or to retain the current extent. Arrays without Refine
 spatial metadata are written as supplied. Invalid or incomplete restoration
 metadata raises `ValueError` before writing any boxes.
 

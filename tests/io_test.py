@@ -501,7 +501,7 @@ def test_readers_preserve_raw_boxes_and_orient_on_demand(tmp_path):
     np.testing.assert_array_equal(oriented_single.mask.values[0], expected > 4)
     np.testing.assert_array_equal(oriented_single.roi.values[0], expected)
 
-    combined = open_mfdataset(file_paths=paths, size_mode="crop")
+    combined = open_mfdataset(file_paths=paths)
     assert "correct_origin" not in combined.attrs
     assert "shallow_end" not in combined.coords
     assert combined.attrs["shallow_end"] == "top"
@@ -516,21 +516,11 @@ def test_readers_preserve_raw_boxes_and_orient_on_demand(tmp_path):
         )
     assert combined_oriented.attrs["correct_origin"] is True
 
-    padded = open_mfdataset(file_paths=paths, size_mode="pad")
-    assert padded.sizes["line"] == 5
-    assert padded.sizes["sample"] == 3
-    np.testing.assert_array_equal(padded.reflectance.values[0, :4, :2, 0], images[0])
-    assert not padded.reflectance.values[0, 4, :, 0].any()
-    assert not padded.reflectance.values[0, :, 2, 0].any()
-    np.testing.assert_array_equal(
-        padded.core.orient_ds().reflectance.values[0, :4, 1:, 0], expected
-    )
-    np.testing.assert_array_equal(padded.original_lines, [4, 4, 5, 5])
-    np.testing.assert_array_equal(padded.original_samples, [2, 2, 2, 3])
-    assert padded.mask.dtype == bool
-    assert not padded.mask.values[0, 4, :].any()
-    assert not padded.mask.values[0, :, 2].any()
-    np.testing.assert_array_equal(open_mfdataset(paths).reflectance, padded.reflectance)
+    np.testing.assert_array_equal(combined.original_lines, [4, 4, 5, 5])
+    np.testing.assert_array_equal(combined.original_samples, [2, 2, 2, 3])
+    assert "mask" not in combined
+    assert combined.reflectance.chunksizes["line"] == (4,)
+    assert combined.reflectance.chunksizes["sample"] == (2,)
 
     broadcast = open_mfdataset(file_paths=[paths[1]], shallow_end="bottom")
     assert broadcast.attrs["shallow_end"] == "bottom"
@@ -543,7 +533,7 @@ def test_readers_preserve_raw_boxes_and_orient_on_demand(tmp_path):
     pd.DataFrame(
         {"hdr_path": paths, "hole_num": [1] * 4, "box_num": range(1, 5)}
     ).to_csv(csv_path, index=False)
-    from_csv = open_dataset_from_csv(csv_path, size_mode="crop")
+    from_csv = open_dataset_from_csv(csv_path)
     assert from_csv.attrs["shallow_end"] == "top"
     np.testing.assert_array_equal(
         from_csv.reflectance.values, combined.reflectance.values
@@ -551,10 +541,6 @@ def test_readers_preserve_raw_boxes_and_orient_on_demand(tmp_path):
     np.testing.assert_array_equal(
         from_csv.core.orient_ds().reflectance.values,
         combined_oriented.reflectance.values,
-    )
-    from_csv_padded = open_dataset_from_csv(csv_path)
-    np.testing.assert_array_equal(
-        from_csv_padded.reflectance.values, padded.reflectance.values
     )
 
 
@@ -566,22 +552,22 @@ def test_open_mfdataset_sizes_horizontal_images(tmp_path):
         for index, image in enumerate((first, second))
     ]
 
-    cropped = open_mfdataset(paths, size_mode="crop")
+    cropped = open_mfdataset(paths)
     np.testing.assert_array_equal(cropped.reflectance.values[0, :, :, 0], first)
     np.testing.assert_array_equal(cropped.reflectance.values[1, :, :, 0], first)
     assert cropped.core.orient_ds().sizes["line"] == 4
 
-    padded = open_mfdataset(paths, size_mode="pad")
-    np.testing.assert_array_equal(padded.reflectance.values[1, :, :, 0], second)
-    assert padded.sizes["line"] == 3
-    assert padded.sizes["sample"] == 5
+    unchanged = open_mfdataset([paths[1], paths[1]])
+    np.testing.assert_array_equal(unchanged.reflectance.values[0, :, :, 0], second)
+    assert unchanged.sizes["line"] == 3
+    assert unchanged.sizes["sample"] == 5
 
 
 @pytest.mark.parametrize(
     ("shape", "shallow_end"),
     [((4, 2), "top"), ((4, 2), "bottom"), ((2, 4), "top"), ((2, 4), "bottom")],
 )
-def test_pad_uses_trailing_edges(tmp_path, shape, shallow_end):
+def test_crop_removes_trailing_edges(tmp_path, shape, shallow_end):
     image = np.arange(1, 1 + np.prod(shape), dtype=np.uint8).reshape(shape)
     larger = np.ones((shape[0] + 1, shape[1] + 1), dtype=np.uint8)
     paths = [
@@ -589,21 +575,18 @@ def test_pad_uses_trailing_edges(tmp_path, shape, shallow_end):
         _write_test_box(tmp_path, "large", larger),
     ]
 
-    padded = open_mfdataset(paths, shallow_end=shallow_end)
-    expected = np.pad(image, ((0, 1), (0, 1)))
-
-    np.testing.assert_array_equal(padded.reflectance.values[0, :, :, 0], expected)
-    np.testing.assert_array_equal(
-        padded.mask.values[0], np.pad(np.ones(shape, bool), ((0, 1), (0, 1)))
-    )
+    cropped = open_mfdataset(paths, shallow_end=shallow_end)
+    np.testing.assert_array_equal(cropped.reflectance.values[0, :, :, 0], image)
+    np.testing.assert_array_equal(cropped.reflectance.values[1, :, :, 0], larger[:shape[0], :shape[1]])
+    assert cropped.reflectance.chunksizes["line"] == (shape[0],)
+    assert cropped.reflectance.chunksizes["sample"] == (shape[1],)
 
 
-@pytest.mark.parametrize("size_mode", ["crop", "pad"])
-def test_open_mfdataset_preserves_missing_wavelengths(tmp_path, size_mode):
+def test_open_mfdataset_preserves_missing_wavelengths(tmp_path):
     first = _write_test_box(tmp_path, "first", np.ones((3, 2), dtype=np.uint8), 550)
     second = _write_test_box(tmp_path, "second", np.ones((4, 3), dtype=np.uint8), 650)
 
-    result = open_mfdataset([first, second], size_mode=size_mode)
+    result = open_mfdataset([first, second])
 
     assert np.isnan(result.reflectance.sel(wl=650).isel(box=0).values).all()
     assert np.isnan(result.reflectance.sel(wl=550).isel(box=1).values).all()
@@ -619,8 +602,6 @@ def test_shallow_end_validation(tmp_path):
         open_mfdataset(file_paths=[path], shallow_end=["top"])
     with pytest.raises(ValueError, match="shallow_end"):
         open_mfdataset(file_paths=[path], shallow_end="left")
-    with pytest.raises(ValueError, match="size_mode"):
-        open_mfdataset(file_paths=[path], size_mode="resize")
     csv_path = tmp_path / "boxes.csv"
     pd.DataFrame({"hdr_path": [path], "shallow_end": ["bottom"]}).to_csv(csv_path, index=False)
     with pytest.raises(ValueError, match="shallow_end"):

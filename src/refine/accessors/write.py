@@ -274,24 +274,28 @@ class WriteDataArray:
 
         Accepts a selected box or a singleton ``box`` dimension. Multiple boxes
         must be exported with ``dataset_feature_tiff``. The caller's filename
-        is preserved, and existing files are replaced as in the original writer.
+        is preserved, and an existing file at that path is replaced.
         No CRS or spatial transform is assigned.
 
-        By default, restore source orientation and remove loader padding.
+        By default, restore source orientation and source dimensions.
         Set ``original_orientation=False`` to retain the current orientation,
-        and ``original_size=False`` to retain the current cropped/padded extent.
-        Discarded source pixels cannot be restored; requesting their original
-        size raises ValueError. Arrays without spatial metadata are unchanged.
+        and ``original_size=False`` to retain the current image extent.
+        Restoring source dimensions trims excess rows and columns or fills
+        cropped regions with NaN; discarded measurements are not reconstructed.
+        Integer arrays are promoted to float64 when NaN padding is needed.
+        Floating-point TIFFs use NaN as NoData. Arrays without spatial metadata
+        are written in their current layout.
 
         Args:
             filepath: Output TIFF filename. Its parent directory must exist.
             original_orientation: Undo recorded core orientation. Defaults to True.
-            original_size: Remove loader padding. Defaults to True. False retains
-                the current cropped/padded extent, including when axes are swapped.
+            original_size: Restore this box's input-file dimensions using the
+                recorded spatial metadata. Defaults to True. False retains the
+                current extent; orientation restoration may still swap the axes.
 
         Raises:
             ValueError: Invalid dimensions, multiple boxes, unsupported dtype,
-                invalid restoration metadata, or source size lost by cropping.
+                or invalid restoration metadata.
         """
         da = self._obj
         _validate_feature_tiff(da)
@@ -319,6 +323,8 @@ class WriteDataArray:
             "crs": None,
             "transform": None,
         }
+        if stacked.dtype.kind == "f":
+            profile["nodata"] = np.nan
 
         with rasterio.open(filepath, "w", **profile) as dst:
             dst.write(stacked.values)
@@ -348,22 +354,24 @@ class WriteDataArray:
 
         Source orientation and size are restored by default, as in
         ``box_feature_tiff``. Either option can be disabled independently.
+        Cropped regions are filled with NaN, with integer arrays promoted to
+        float64 when padding is needed. Floating-point TIFFs use NaN as NoData.
         Restoration metadata is checked for all boxes before writing.
 
         Args:
             directory: Output directory, created with parents if needed.
             overwrite: Replace existing output files. Defaults to False.
             original_orientation: Undo recorded core orientation. Defaults to True.
-            original_size: Remove loader padding. Defaults to True. False retains
-                each box's current cropped/padded extent.
+            original_size: Restore each box's own input-file dimensions using
+                the recorded spatial metadata. Defaults to True. False retains
+                the current extent; orientation restoration may still swap the axes.
 
         Returns:
             list[Path]: Written TIFF paths in input box order.
 
         Raises:
             ValueError: Invalid dimensions, dtype, identifiers, output filepath,
-                duplicate filenames, invalid restoration metadata, or source size
-                lost by cropping.
+                duplicate filenames, or invalid restoration metadata.
             FileExistsError: An output exists and overwrite is false, or an output
                 path is a directory even when overwrite is True.
             NotADirectoryError: The output directory path is an existing file.
@@ -404,14 +412,24 @@ class WriteDataArray:
             )
         return paths
 
-    def tiff_features(self, filepath: str | Path) -> None:
+    def tiff_features(
+        self,
+        filepath: str | Path,
+        *,
+        original_orientation: bool = True,
+        original_size: bool = True,
+    ) -> None:
         """Deprecated alias for ``box_feature_tiff``."""
         warnings.warn(
             "tiff_features is deprecated; use box_feature_tiff instead.",
             DeprecationWarning,
             stacklevel=2,
         )
-        self.box_feature_tiff(filepath)
+        self.box_feature_tiff(
+            filepath,
+            original_orientation=original_orientation,
+            original_size=original_size,
+        )
 
 
 def _validate_feature_tiff(features: xr.DataArray) -> None:
@@ -433,13 +451,12 @@ def _prepare_feature_tiff(
     """Prepare one selected box lazily without modifying its input.
 
     Validate source-size and orientation metadata only when restoration needs it.
-    Undo core flips/transposition if requested, then slice padding in the resulting
-    orientation. Keeping core orientation removes padding directly without an
+    Undo core flips/transposition if requested, then trim or pad in the resulting
+    orientation. Keeping core orientation restores dimensions directly without an
     undo/reapply cycle. Unmarked arrays without size metadata pass through.
 
     Raises:
-        ValueError: Required metadata is invalid or incomplete, or requested
-            source dimensions exceed the available cropped extent.
+        ValueError: Required metadata is invalid or incomplete.
     """
     oriented = bool(box.attrs.get("correct_origin", False))
     if not original_size and not (original_orientation and oriented):
@@ -486,10 +503,6 @@ def _prepare_feature_tiff(
         target_lines, target_samples = (
             (samples, lines) if oriented and horizontal else (lines, samples)
         )
-        if target_lines > box.sizes["line"] or target_samples > box.sizes["sample"]:
-            raise ValueError(
-                "Cannot restore original size after cropping; use original_size=False."
-            )
         padding_at_line_start = padding_at_sample_start = False
         if oriented:
             if horizontal:
@@ -499,6 +512,16 @@ def _prepare_feature_tiff(
             else:
                 padding_at_line_start = shallow_end == "bottom"
                 padding_at_sample_start = shallow_end == "top"
+        line_padding = max(0, target_lines - box.sizes["line"])
+        sample_padding = max(0, target_samples - box.sizes["sample"])
+        if line_padding or sample_padding:
+            if box.dtype.kind in "iu":
+                box = box.astype(np.float64)
+            box = box.pad(
+                line=(line_padding, 0) if padding_at_line_start else (0, line_padding),
+                sample=(sample_padding, 0) if padding_at_sample_start else (0, sample_padding),
+                constant_values=np.nan,
+            )
         box = box.isel(
             line=slice(-target_lines, None)
             if padding_at_line_start

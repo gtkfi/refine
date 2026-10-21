@@ -164,23 +164,83 @@ def test_feature_tiff_spatial_round_trip(
     assert "correct_origin" not in raw.attrs
 
 
+@pytest.mark.parametrize("shape", [(4, 2), (2, 4), (2, 2)])
+@pytest.mark.parametrize("shallow_end", ["top", "bottom"])
 @pytest.mark.parametrize("oriented", [False, True])
-def test_feature_tiff_cropped_size_preflight(tmp_path, box_features, oriented):
+@pytest.mark.parametrize("original_orientation", [False, True])
+@pytest.mark.parametrize("original_size", [False, True])
+def test_feature_tiff_restores_cropped_size(
+    tmp_path, shape, shallow_end, oriented, original_orientation, original_size
+):
     import rasterio
 
-    features = box_features.assign_coords(
-        original_lines=("box", [2, 3]),
-        original_samples=("box", [2, 4]),
-    )
+    values = np.arange(2 * np.prod(shape), dtype=np.float32).reshape(2, 1, 1, *shape)
+    features = xr.DataArray(
+        values,
+        dims=("box", "feature", "metric", "line", "sample"),
+        coords={
+            "box": [1, 2],
+            "feature": [2320],
+            "metric": ["strength"],
+            "original_lines": ("box", [shape[0], shape[0] + 1]),
+            "original_samples": ("box", [shape[1], shape[1] + 1]),
+        },
+        name="spectral_features",
+    ).chunk({"box": 1})
     if oriented:
-        features = features.to_dataset().core.orient_ds().spectral_features
-    directory = tmp_path / "cropped"
-    with pytest.raises(ValueError, match="original_size=False"):
-        features.write.dataset_feature_tiff(directory)
-    assert not directory.exists()
-    paths = features.write.dataset_feature_tiff(directory, original_size=False)
-    with rasterio.open(paths[1]) as raster:
+        features = features.to_dataset().core.orient_ds(shallow_end).spectral_features
+    before = features.copy(deep=True)
+    paths = features.write.dataset_feature_tiff(
+        tmp_path / "cropped",
+        original_orientation=original_orientation,
+        original_size=original_size,
+    )
+    for index, path in enumerate(paths):
+        expected = values[index, 0, 0]
+        if original_size and index == 1:
+            expected = np.pad(expected, ((0, 1), (0, 1)), constant_values=np.nan)
+        if oriented and not original_orientation:
+            if shape[0] <= shape[1]:
+                if shallow_end == "bottom":
+                    expected = np.flip(expected, (0, 1))
+                expected = expected.T
+            else:
+                expected = np.flip(expected, 1 if shallow_end == "top" else 0)
+        with rasterio.open(path) as raster:
+            np.testing.assert_array_equal(raster.read(1), expected)
+            assert np.isnan(raster.nodata)
+    xr.testing.assert_identical(features, before)
+
+
+def test_feature_tiff_integer_padding_and_lazy_preparation(tmp_path, box_features):
+    import rasterio
+    from dask.callbacks import Callback
+
+    from refine.accessors.write import _prepare_feature_tiff
+
+    features = box_features.isel(box=0).astype(np.uint16).assign_coords(
+        original_lines=3, original_samples=4
+    )
+    executed = []
+    with Callback(pretask=lambda *args: executed.append(args)):
+        prepared = _prepare_feature_tiff(features, True, True)
+    assert not executed
+    assert prepared.chunks is not None
+    assert prepared.dtype == np.float64
+    with pytest.warns(DeprecationWarning):
+        features.write.tiff_features(tmp_path / "restored.tif")
+    with rasterio.open(tmp_path / "restored.tif") as raster:
+        assert raster.shape == (3, 4)
+        np.testing.assert_array_equal(raster.read()[:, :2, :2], features.values.reshape(4, 2, 2))
+        assert np.isnan(raster.read()[:, 2:, :]).all()
+        assert np.isnan(raster.read()[:, :, 2:]).all()
+    with pytest.warns(DeprecationWarning):
+        features.write.tiff_features(
+            tmp_path / "current.tif", original_orientation=False, original_size=False
+        )
+    with rasterio.open(tmp_path / "current.tif") as raster:
         assert raster.shape == (2, 2)
+        assert raster.dtypes == ("uint16",) * 4
 
 
 @pytest.mark.parametrize(
