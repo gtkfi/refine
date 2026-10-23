@@ -124,6 +124,23 @@ image.where(vnswir_ds.mask).stats.box_stats()
 Computed spectral features already apply the mask, so their excluded pixels
 are `NaN` and are ignored by the statistics accessor.
 
+`box_stats()` returns `box`, `mean`, `min`, `max`, `std`, `q25`, `q50`,
+`q75`, `iqr`, and `count`. `q50` is the median.
+`count` is the number of non-missing pixels per box; zeros are included in
+both the count and the statistics, including zero strengths from rejected
+feature fits. An entirely missing box has count zero and missing statistics.
+
+Request additional quantiles as fractions between 0 and 1:
+
+```python
+image.where(vnswir_ds.mask).stats.box_stats(quantiles=[0.1, 0.2, 0.9])
+```
+
+This adds `q10`, `q20`, and `q90` alongside the standard quartiles, with all
+quantile columns sorted by level. Duplicate levels are included only once.
+Fractional percentiles are supported, for example `0.125` produces `q12.5`.
+`iqr` always remains `q75 - q25`, regardless of the additional quantiles.
+
 Single- and multi-box loaders retain source dimensions in the per-box coordinates `original_lines` and `original_samples`. Core orientation preserves these coordinates and records `correct_origin=True` and the effective `orientation_shallow_end`, including an explicit override. Accessing the core accessor does not reorient the source dataset in place.
 
 
