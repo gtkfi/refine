@@ -64,10 +64,10 @@ class Stats:
             stats[f'q{label}'] = quantile_values.sel(quantile=q, drop=True)
         stats['iqr'] = stats['q75'] - stats['q25']
         stats['count'] = da.count(dim=['line', 'sample'])
-        stats = xr.Dataset(stats).compute()
-        df = pd.DataFrame({k: v.values for k, v in stats.items()})
-        df['box'] = stats['mean']['box'].values
-        return df[['box', *stats.data_vars]]
+        computed_stats = xr.Dataset(stats).compute()
+        df = pd.DataFrame({k: v.values for k, v in computed_stats.items()})
+        df['box'] = computed_stats['mean']['box'].values
+        return df[['box', *computed_stats.data_vars]]
 
 
     def topk_cells(self, k: int = 100, mode: Literal["max", "min"] = "max") -> pd.DataFrame:   
