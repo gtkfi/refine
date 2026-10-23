@@ -473,8 +473,8 @@ def quadratic_fit_chunk(
             dimension of ``chunk_cr_spectra``.
         min_strength (float):
             Minimum allowed absorption depth or peak height. If set to a non-negative
-            value, absorption features with depth smaller than ``min_strength``
-            are rejected.
+            value, features with strength smaller than ``min_strength``
+            are rejected. Negative values disable threshold filtering.
         is_peak (bool, default False):
             If True, fit maxima of lower-hull-subtracted reflectance and return
             their heights. Otherwise, fit minima of upper-hull-divided reflectance
@@ -499,8 +499,8 @@ def quadratic_fit_chunk(
                 - Peak spectra are negated before fitting so the same minimum solver
                     and curvature checks apply. Peak height is the negated vertex value.
         - Pixels for which a valid quadratic fit cannot be obtained, or
-          which fail the depth threshold, are assigned NaN position and
-          zero depth.
+          which fail the strength threshold, are assigned NaN position and
+          strength.
     """
 
     n_box, n_line, n_sample, n_wl = chunk_cr_spectra.shape
@@ -530,12 +530,12 @@ def quadratic_fit_chunk(
 
         if not ok:
             chunk_position[box, line, sample] = np.nan
-            chunk_depth[box, line, sample] = 0.0
+            chunk_depth[box, line, sample] = np.nan
             continue
 
         if min_strength >= 0.0 and depth < min_strength:
             chunk_position[box, line, sample] = np.nan
-            chunk_depth[box, line, sample] = 0.0
+            chunk_depth[box, line, sample] = np.nan
             continue
 
         chunk_position[box, line, sample] = x_v
@@ -652,6 +652,7 @@ class Spectral:
                 Minimum allowed absorption depth or peak height. If non-negative,
                 features with strength below this value are rejected. For peaks,
                 the threshold is in input reflectance units, not relative depth.
+                Negative values disable threshold filtering.
             peak (bool | None, default None):
                 If True, fit a maximum of lower-hull-subtracted reflectance.
                 If False, fit a minimum of upper-hull-divided reflectance.
@@ -674,8 +675,8 @@ class Spectral:
             - Quadratic fitting is performed using three points around each
             identified extremum in the continuum-removed spectrum.
             - Pixels for which a valid quadratic fit cannot be obtained, or
-            which fail the depth threshold, are assigned NaN position and
-            zero depth.
+            which fail the strength threshold, are assigned NaN position and
+            strength. Masked pixels also have NaN position and strength.
             - The output preserves the input dataset's coordinates and
             attributes.
         """

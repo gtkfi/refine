@@ -127,8 +127,10 @@ are `NaN` and are ignored by the statistics accessor.
 `box_stats()` returns `box`, `mean`, `min`, `max`, `std`, `q25`, `q50`,
 `q75`, `iqr`, and `count`. `q50` is the median.
 `count` is the number of non-missing pixels per box; zeros are included in
-both the count and the statistics, including zero strengths from rejected
-feature fits. An entirely missing box has count zero and missing statistics.
+both the count and the statistics. Invalid fits and fits rejected by a strength
+threshold have `NaN` strength and position, so feature statistics summarize only
+accepted measurements and `count` is their number, not the number of core pixels.
+An entirely missing or rejected box has count zero and missing statistics.
 
 Request additional quantiles as fractions between 0 and 1:
 
@@ -220,8 +222,10 @@ associations produces an empty label.
 The default `feature_type="trough"` uses upper-hull division and reports relative
 absorption depth. `feature_type="peak"` uses lower-hull subtraction and reports
 height in input reflectance units. `min_strength` uses the corresponding strength
-units; its default of `-1.0` disables filtering. Fits below a non-negative threshold
-have zero strength and NaN position. The input mask is not changed by filtering.
+units; its default of `-1.0` disables threshold filtering. Invalid fits and fits
+below a non-negative threshold have `NaN` strength and position. Valid fits at
+the threshold are accepted, and valid zero strengths are retained when the
+threshold permits them. The input mask is not changed by filtering.
 
 The result matches `compute_features`: `spectral_features` retains a length-one
 `feature` dimension and a `metric` dimension containing `strength` and `position`,

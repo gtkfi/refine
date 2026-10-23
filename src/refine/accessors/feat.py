@@ -285,8 +285,8 @@ class Feature:
                 are user-supplied metadata, not inferred identifications.
             min_strength: Minimum relative depth for troughs or reflectance
                 height for peaks. Negative values disable filtering (default -1).
-                Rejected fits have zero strength and NaN position; the input
-                mask is preserved unchanged.
+                Fits below the threshold and invalid fits have NaN strength
+                and position; the input mask is preserved unchanged.
 
         Returns:
             Dataset matching compute_features, with a length-one feature axis,

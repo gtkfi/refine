@@ -182,10 +182,10 @@ def test_peak_masks_and_height_thresholds(lazy: bool, min_height: float) -> None
     assert np.isnan(removed.continuum_removed.compute().values[0, 0, 3]).all()
     result = removed.spectral.fit_quadratic(min_strength=min_height).compute()
 
-    expected_heights = np.array([[[0.0625, 0.125, 0.25, np.nan, 0.0]]])
+    expected_heights = np.array([[[0.0625, 0.125, 0.25, np.nan, np.nan]]])
     expected_positions = np.array([[[11004.0, 11004.0, 11004.0, np.nan, np.nan]]])
     if min_height >= 0:
-        expected_heights[0, 0, 0] = 0.0
+        expected_heights[0, 0, 0] = np.nan
         expected_positions[0, 0, 0] = np.nan
     np.testing.assert_allclose(
         result.feature_strength, expected_heights, rtol=0, atol=1e-10
@@ -194,6 +194,85 @@ def test_peak_masks_and_height_thresholds(lazy: bool, min_height: float) -> None
         result.feature_position, expected_positions, rtol=0, atol=1e-8
     )
     xr.testing.assert_equal(result["mask"], ds["mask"].compute())
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["numpy", "dask"])
+@pytest.mark.parametrize("peak", [False, True], ids=["trough", "peak"])
+@pytest.mark.parametrize("min_strength", [-1.0, 0.0, 0.125])
+def test_fit_quadratic_rejection_and_valid_zero(peak, lazy, min_strength):
+    wl = np.array([-1.0, 0.0, 1.0])
+    strengths = np.array([0.0625, 0.125, 0.25, 0.0, 0.25])
+    spectra = strengths[:, None] - 0.125 * wl**2
+    if not peak:
+        spectra = 1.0 - spectra
+    spectra = np.vstack([spectra, np.ones(3)])
+    mask = np.array([[[True, True, True, True, False, True]]])
+    ds = xr.Dataset(
+        {
+            "continuum_removed": (
+                ("box", "line", "sample", "wl"), spectra.reshape(1, 1, 6, 3)
+            ),
+            "mask": (("box", "line", "sample"), mask),
+        },
+        coords={"wl": wl},
+    )
+    if lazy:
+        ds = ds.chunk({"sample": 2, "wl": -1})
+
+    result = ds.spectral.fit_quadratic(
+        min_strength=min_strength, peak=peak
+    ).compute()
+    expected_strengths = np.array([0.0625, 0.125, 0.25, 0.0, np.nan, np.nan])
+    expected_positions = np.array([0.0, 0.0, 0.0, 0.0, np.nan, np.nan])
+    if min_strength >= 0:
+        rejected = expected_strengths < min_strength
+        expected_strengths[rejected] = np.nan
+        expected_positions[rejected] = np.nan
+    np.testing.assert_allclose(
+        result.feature_strength.values.ravel(), expected_strengths
+    )
+    np.testing.assert_allclose(
+        result.feature_position.values.ravel(), expected_positions
+    )
+    xr.testing.assert_equal(result["mask"], ds["mask"].compute())
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["numpy", "dask"])
+@pytest.mark.parametrize("feature_type", ["trough", "peak"])
+def test_filtered_feature_box_stats_excludes_rejected_pixels(feature_type, lazy):
+    strengths = np.array([[0.0625, 0.125, 0.25], [0.0625, 0.0625, 0.0625]])
+    features = strengths[..., None] * np.array([0.0, 1.0, 0.0])
+    reflectance = (
+        0.5 + features if feature_type == "peak" else 0.5 * (1.0 - features)
+    )
+    ds = xr.Dataset(
+        {
+            "reflectance": (
+                ("box", "line", "sample", "wl"), reflectance[:, None]
+            )
+        },
+        coords={"box": [1, 2], "wl": [2190.0, 2200.0, 2210.0]},
+    )
+    if lazy:
+        ds = ds.chunk({"box": 1, "sample": 1, "wl": -1})
+
+    result = ds.feat.compute_feature(
+        (2190, 2210),
+        (2190, 2210),
+        feature_type=feature_type,
+        min_strength=0.125,
+    )
+    strength = result.spectral_features.sel(feature=2200, metric="strength")
+    position = result.spectral_features.sel(feature=2200, metric="position")
+    np.testing.assert_array_equal(
+        strength.isnull().compute().values, position.isnull().compute().values
+    )
+    stats = strength.stats.box_stats()
+    assert stats["count"].tolist() == [2, 0]
+    assert stats.loc[0, "min"] == pytest.approx(0.125)
+    assert stats.loc[0, "mean"] == pytest.approx(0.1875)
+    assert stats.loc[0, "q50"] == pytest.approx(0.1875)
+    assert stats.drop(columns=["box", "count"]).iloc[1].isna().all()
 
 
 def test_mixed_feature_metadata_stays_aligned() -> None:
@@ -452,7 +531,7 @@ def test_compute_feature_strength_threshold(feature_type, min_strength, lazy) ->
         min_strength=min_strength,
     ).compute()
     if min_strength >= 0:
-        assert result.spectral_features.sel(metric="strength").item() == 0
+        assert np.isnan(result.spectral_features.sel(metric="strength").item())
         assert np.isnan(result.spectral_features.sel(metric="position").item())
     else:
         assert result.spectral_features.sel(metric="strength").item() == pytest.approx(
