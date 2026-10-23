@@ -1,3 +1,7 @@
+from collections.abc import Sequence
+from decimal import Decimal
+from math import isfinite
+from numbers import Real
 from typing import Literal
 
 import pandas as pd
@@ -18,32 +22,52 @@ class Stats:
     def __init__(self, da: xr.DataArray) -> None:
         self._da = da
 
-    def box_stats(self) -> pd.DataFrame:
+    def box_stats(self, quantiles: Sequence[float] = ()) -> pd.DataFrame:
         """Compute summary statistics per box.
 
         Aggregates values over (line, sample) dimensions to produce per-box
-        statistics, including mean, min, max, standard deviation, median, and
-        interquartile range (IQR). NaN values are ignored in all computations.
+        statistics. NaN values are ignored; zeros are included.
+
+        Args:
+            quantiles: Additional quantiles in [0, 1], e.g. [0.1, 0.9].
+                The standard q25, q50 (median), and q75 are always included.
+                Duplicate quantiles are returned only once.
 
         Returns:
-            pd.DataFrame: Table with columns (box, mean, min, max, std, median, iqr).
+            pd.DataFrame: Columns box, mean, min, max, std, quantile columns
+            in ascending order, iqr, and count. Quantile names use percentages
+            (e.g. q10 or q12.5). IQR is always q75 minus q25. Count is the
+            number of non-missing pixels per box.
+
+        Raises:
+            ValueError: If a quantile is not a finite number in [0, 1], or
+                the DataArray does not have exactly box, line, sample dimensions.
         """
         da = self._da
         _validate_dims(da)
 
-        quantiles = da.quantile(q=[0.25, 0.75], dim=['line', 'sample'], skipna=True)
+        for q in quantiles:
+            if not isinstance(q, Real) or not isfinite(q) or not 0 <= q <= 1:
+                raise ValueError("quantiles must contain finite numbers in [0, 1]")
+        levels = sorted({0.25, 0.5, 0.75, *(float(q) for q in quantiles)})
+        quantile_values = da.quantile(
+            q=levels, dim=['line', 'sample'], skipna=True
+        )
         stats = {
             'mean': da.mean(dim=['line', 'sample'], skipna=True),
             'min': da.min(dim=['line', 'sample'], skipna=True),
             'max': da.max(dim=['line', 'sample'], skipna=True),
             'std': da.std(dim=['line', 'sample'], skipna=True),
-            'median': da.median(dim=['line', 'sample'], skipna=True),
-            'iqr': quantiles.sel(quantile=0.75) - quantiles.sel(quantile=0.25),
         }
-        stats = {k: v.compute() for k, v in stats.items()}
-        df = pd.DataFrame({k: v.values for k, v in stats.items()})
-        df['box'] = stats['mean']['box'].values
-        return df[['box', 'mean', 'min', 'max', 'std', 'median', 'iqr']]
+        for q in levels:
+            label = format((Decimal(str(q)) * 100).normalize(), 'f')
+            stats[f'q{label}'] = quantile_values.sel(quantile=q, drop=True)
+        stats['iqr'] = stats['q75'] - stats['q25']
+        stats['count'] = da.count(dim=['line', 'sample'])
+        computed_stats = xr.Dataset(stats).compute()
+        df = pd.DataFrame({k: v.values for k, v in computed_stats.items()})
+        df['box'] = computed_stats['mean']['box'].values
+        return df[['box', *computed_stats.data_vars]]
 
 
     def topk_cells(self, k: int = 100, mode: Literal["max", "min"] = "max") -> pd.DataFrame:   
