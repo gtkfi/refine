@@ -178,3 +178,117 @@ def test_compute_depth_mask_real_raises_error_when_mask_has_too_few_core_pixels(
     mask = np.array([[True, False], [False, False]])
     with pytest.raises(ValueError):
         _compute_depth_mask_real(mask, 5, 10)
+
+
+@pytest.fixture
+def hole_mask_dataset():
+    masks = np.zeros((2, 20, 50), dtype=bool)
+    masks[0, 1:19, 1:21] = True
+    masks[1, 1:19, 1:41] = True
+    masks[:, 3, 3] = False
+    masks[:, 5:7, 3:5] = False
+    masks[:, 10:13, 3:6] = False
+    masks[:, 14:18, 10:14] = False
+    return xr.Dataset(
+        {
+            "mask": (("box", "line", "sample"), masks),
+            "other": ("box", [10, 20]),
+        },
+        coords={"box": ["a", "b"], "line": range(20), "sample": range(50)},
+        attrs={"description": "test masks", "correct_origin": True},
+    )
+
+
+@pytest.mark.parametrize("precomputed_width", [False, True])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_fill_small_holes_uses_boxwise_widths(
+    hole_mask_dataset, precomputed_width, chunked
+):
+    ds = hole_mask_dataset
+    if precomputed_width:
+        ds["core_width_px"] = ("box", [20, 40])
+    if chunked:
+        ds = ds.chunk({"box": 1})
+    expected = ds.mask.values.copy()
+    expected[:, 3, 3] = True
+    expected[:, 5:7, 3:5] = True
+    expected[1, 10:13, 3:6] = True
+    expected[1, 14:18, 10:14] = True
+    original_coords = ds.coords.to_dataset().copy(deep=True)
+    original_other = ds.other.copy(deep=True)
+
+    result = ds.core.fill_small_holes()
+
+    assert result is ds
+    assert result.mask.chunks is not None
+    assert result.mask.dtype == np.bool_
+    np.testing.assert_array_equal(result.mask.compute().values, expected)
+    np.testing.assert_array_equal(result.core_width_px.values, [20, 40])
+    xr.testing.assert_identical(result.coords.to_dataset(), original_coords)
+    xr.testing.assert_identical(result.other, original_other)
+    assert result.attrs == {"description": "test masks", "correct_origin": True}
+
+
+def test_fill_small_holes_reuses_existing_width(hole_mask_dataset):
+    ds = hole_mask_dataset
+    ds["core_width_px"] = ("box", [10, 10])
+    expected = ds.mask.copy(deep=True)
+    expected.values[:, 3, 3] = True
+
+    result = ds.core.fill_small_holes()
+
+    xr.testing.assert_equal(result.mask.compute(), expected)
+    np.testing.assert_array_equal(result.core_width_px.values, [10, 10])
+
+
+def test_fill_small_holes_with_fractional_area_threshold():
+    mask = np.ones((1, 8, 8), dtype=bool)
+    mask[0, 2, 2:4] = False
+    mask[0, 5, 2:5] = False
+    ds = xr.Dataset(
+        {
+            "mask": (("box", "line", "sample"), mask),
+            "core_width_px": ("box", [20]),
+        },
+        attrs={"correct_origin": True},
+    )
+    expected = mask.copy()
+    expected[0, 2, 2:4] = True
+
+    result = ds.core.fill_small_holes(width_factor=0.075)
+
+    np.testing.assert_array_equal(result.mask.compute().values, expected)
+
+
+def test_fill_small_holes_fills_boundary_pockets():
+    mask = np.ones((1, 7, 7), dtype=bool)
+    mask[0, 0, 0] = False
+    ds = xr.Dataset(
+        {
+            "mask": (("box", "line", "sample"), mask),
+            "core_width_px": ("box", [20]),
+        },
+        attrs={"correct_origin": True},
+    )
+
+    result = ds.core.fill_small_holes()
+
+    assert result.mask.compute().values.all()
+
+
+def test_fill_small_holes_zero_factor_leaves_mask_unchanged(hole_mask_dataset):
+    expected = hole_mask_dataset.mask.copy(deep=True)
+
+    result = hole_mask_dataset.core.fill_small_holes(width_factor=0)
+
+    xr.testing.assert_equal(result.mask.compute(), expected)
+
+
+@pytest.mark.parametrize("width_factor", [-0.1, np.nan, np.inf, -np.inf])
+def test_fill_small_holes_rejects_invalid_factor(hole_mask_dataset, width_factor):
+    expected = hole_mask_dataset.copy(deep=True)
+
+    with pytest.raises(ValueError, match="width_factor must be finite and non-negative"):
+        hole_mask_dataset.core.fill_small_holes(width_factor=width_factor)
+
+    xr.testing.assert_identical(hole_mask_dataset, expected)

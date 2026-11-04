@@ -3,7 +3,7 @@ import numpy as np
 import xarray as xr
 from numpy.typing import NDArray
 from skimage.measure import label, regionprops_table
-from skimage.morphology import disk, erosion, opening
+from skimage.morphology import disk, erosion, opening, remove_small_holes
 
 
 def _flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
@@ -213,6 +213,13 @@ def _open_mask(mask: NDArray[np.bool_], disk_size: int) -> NDArray[np.bool_]:
     opened_mask = opening(mask, selem)
 
     return opened_mask
+
+
+def _fill_small_holes(
+    mask: NDArray[np.bool_], area_threshold: float
+) -> NDArray[np.bool_]:
+    """Fill background regions whose pixel area is at most the threshold."""
+    return remove_small_holes(mask, max_size=int(area_threshold))
 
 
 def _label_core_slot(core_xcoord: NDArray[np.float64], threshold: int) -> NDArray[np.uint8]:
@@ -628,6 +635,53 @@ class Core:
         )
 
         ds["mask"] = eroded_masks
+
+        return ds
+
+    def fill_small_holes(self, width_factor: float = 0.1) -> xr.Dataset:
+        """Fill small background regions in each box's core mask.
+
+        Uses skimage.morphology.remove_small_holes with an area threshold of
+        ``(core_width_px * width_factor) ** 2`` pixels per box. Regions smaller
+        than or equal to this threshold are filled. Existing core widths
+        are reused; otherwise they are computed from the current masks.
+
+        Background regions use 4-connectivity, so diagonal contact alone does
+        not connect them. Small regions touching the image boundary can also be
+        filled; complete enclosure by core pixels is not required.
+
+        Args:
+            width_factor (float, optional): Finite, non-negative hole-size scale
+                relative to core width. Defaults to 0.1. Zero leaves masks
+                unchanged. This is an area criterion, not a maximum hole length.
+
+        Returns:
+            xr.Dataset: Dataset with updated Boolean masks.
+
+        Raises:
+            ValueError: If width_factor is negative or non-finite.
+        """
+        if not np.isfinite(width_factor) or width_factor < 0:
+            raise ValueError("width_factor must be finite and non-negative")
+
+        ds = self._obj
+
+        if "core_width_px" not in ds.data_vars:
+            ds = ds.core.compute_core_width()
+
+        mask = ds.mask.chunk({"box": 1})
+        area_threshold = (ds.core_width_px * width_factor) ** 2
+
+        ds["mask"] = xr.apply_ufunc(
+            _fill_small_holes,
+            mask,
+            area_threshold,
+            input_core_dims=[["line", "sample"], []],
+            output_core_dims=[["line", "sample"]],
+            vectorize=True,
+            dask="parallelized",
+            output_dtypes=[np.bool_],
+        )
 
         return ds
 
