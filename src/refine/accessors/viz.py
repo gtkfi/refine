@@ -1,13 +1,276 @@
-from typing import cast
+from collections.abc import Mapping
+from typing import Literal, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 from matplotlib.axes import Axes
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 from refine.accessors.downhole import compute_depth
+from refine.accessors.write import _prepare_feature_tiff
 from refine.holes import hole_display_name
+
+
+def _rgb_channels(reflectance: xr.DataArray) -> xr.DataArray:
+    colors = reflectance.sel(wl=[650, 550, 450], method="nearest")
+    ranges = {"R": (625, 750), "G": (500, 565), "B": (450, 485)}
+    for value, color in zip(colors.wl.values, ranges, strict=True):
+        lower, upper = ranges[color]
+        if not lower <= value <= upper:
+            raise ValueError(
+                f"{color} ({value}) was not in range for {color}: {lower}-{upper}"
+            )
+    return colors
+
+
+@xr.register_dataset_accessor("viz")
+class VizDataset:
+    """Plots combining reflectance and labels from a single core box."""
+
+    def __init__(self, ds: xr.Dataset) -> None:
+        self._obj = ds
+
+    def box_overlay(
+        self,
+        variable: str,
+        background: Literal["auto", "rgb", "mean"] = "auto",
+        color: str = "cyan",
+        colors: Mapping[int, str] | None = None,
+        class_names: Mapping[int, str] | bool | None = None,
+        ignore_labels: tuple[int, ...] = (0,),
+        linewidth: float = 1.0,
+        height: float | None = None,
+        aspect_ratio: float | None = None,
+        rows_per_inch: int | None = None,
+        yincrease: bool = False,
+        fill: bool = False,
+        alpha: float = 0.25,
+        horizontal: bool = False,
+        original_orientation: bool = False,
+    ) -> Figure:
+        """Outline a boolean mask or integer classes over unmasked reflectance.
+
+        Args:
+            variable: Dataset variable with dimensions (line, sample). Select a
+                single box before calling. Boolean data outlines True regions;
+                integer data outlines each class separately.
+            background: "auto" uses RGB when visible bands are available and
+                otherwise mean reflectance. "rgb" requires visible bands.
+                "mean" uses finite-band means with a 2nd--98th percentile stretch.
+            color: Boundary color for boolean masks.
+            colors: Optional integer class ID to Matplotlib color mapping.
+                Unspecified IDs use a stable, ID-based tab20 color.
+            class_names: True reads names from Dataset attrs["roi_classes"].
+                A mapping supplies explicit integer class ID to legend labels.
+                None or False uses numeric IDs. Missing names use numeric IDs.
+            ignore_labels: Integer classes omitted from outlines and legend.
+                Defaults to (0,). Does not affect boolean masks.
+            linewidth: Boundary width in points, greater than zero.
+            height: Figure height in inches.
+            aspect_ratio: Figure width divided by height.
+            rows_per_inch: Image rows per inch when height is not supplied.
+            yincrease: If False, place the first image row at the top.
+            fill: Fill outlined regions with their boundary colors. Defaults to False.
+            alpha: Fill opacity between 0 and 1, inclusive. Defaults to 0.25.
+                Does not change outline opacity.
+            horizontal: Rotate portrait images 90 degrees counterclockwise for
+                display, moving top-right to top-left. Landscape and square
+                images are unchanged. Defaults to False. Sizing uses the
+                displayed dimensions; height and aspect_ratio still override it.
+            original_orientation: Undo recorded core flips and transposition to
+                show the image in its input-file orientation. Does not restore
+                cropped pixels or pad to the original image size. Applied to
+                both reflectance and labels before any horizontal display
+                rotation. Data without recorded core orientation is unchanged.
+                Defaults to False.
+
+        Returns:
+            Closed Matplotlib Figure, consistent with the DataArray viz methods.
+
+        Raises:
+            ValueError: For invalid dimensions, background, or plot sizing,
+                or missing or invalid metadata required to restore orientation.
+            TypeError: If labels are neither boolean nor integer.
+            KeyError: If reflectance or the selected variable is absent.
+
+        Notes:
+            No mask is applied to the background and inputs are not modified.
+            Reflectance already removed by masking cannot be recovered. Axes
+            show pixel positions, as in box_rgb. Integer RGB reflectance is
+            divided by 10000; floating-point RGB reflectance is used directly.
+        """
+        ds = self._obj
+        reflectance = ds["reflectance"]
+        labels = ds[variable]
+        if set(reflectance.dims) != {"line", "sample", "wl"}:
+            raise ValueError(
+                "Reflectance must have dimensions (line, sample, wl); select a single box."
+            )
+        if set(labels.dims) != {"line", "sample"}:
+            raise ValueError(
+                "Overlay must have dimensions (line, sample); select a single box."
+            )
+        if original_orientation:
+            reflectance = _prepare_feature_tiff(
+                reflectance.assign_attrs({**ds.attrs, **reflectance.attrs}), True, False
+            )
+            labels = _prepare_feature_tiff(
+                labels.assign_attrs({**ds.attrs, **labels.attrs}), True, False
+            )
+        xr.align(reflectance, labels, join="exact", copy=False)
+        if labels.dtype.kind not in ("b", "i", "u"):
+            raise TypeError("Overlay labels must have boolean or integer dtype.")
+        if class_names is True:
+            legend_names = {
+                str(class_id): name
+                for class_id, name in ds.attrs.get("roi_classes", {}).items()
+            }
+        elif class_names is None or class_names is False:
+            legend_names = {}
+        else:
+            legend_names = {
+                str(class_id): name for class_id, name in class_names.items()
+            }
+        if background not in ("auto", "rgb", "mean"):
+            raise ValueError("background must be 'auto', 'rgb', or 'mean'.")
+        if not np.isfinite(linewidth) or linewidth <= 0:
+            raise ValueError("linewidth must be greater than zero and finite.")
+        if not np.isfinite(alpha) or not 0 <= alpha <= 1:
+            raise ValueError("alpha must be finite and between 0 and 1.")
+        for name, value in (
+            ("height", height),
+            ("aspect_ratio", aspect_ratio),
+            ("rows_per_inch", rows_per_inch),
+        ):
+            if value is not None and (not np.isfinite(value) or value <= 0):
+                raise ValueError(f"{name} must be greater than zero and finite.")
+
+        reflectance = reflectance.transpose("line", "sample", "wl")
+        label_values = labels.transpose("line", "sample").values
+        rgb = None
+        if background != "mean":
+            try:
+                rgb = _rgb_channels(reflectance)
+            except ValueError:
+                if background == "rgb":
+                    raise
+        if rgb is None:
+            image = reflectance.where(np.isfinite(reflectance)).mean("wl").values
+            finite = image[np.isfinite(image)]
+            limits = np.percentile(finite, [2, 98]) if finite.size else (0, 1)
+            image_kwargs = {"cmap": "gray", "vmin": limits[0], "vmax": limits[1]}
+        else:
+            scale = 10000 if rgb.dtype.kind in ("i", "u") else 1
+            image = np.clip(rgb.values / scale, 0, 1)
+            image = np.where(np.isfinite(image), image, 0)
+            image_kwargs = {}
+
+        rotated = horizontal and label_values.shape[0] > label_values.shape[1]
+        if rotated:
+            turns = -1 if yincrease else 1
+            image = np.rot90(image, k=turns, axes=(0, 1))
+            label_values = np.rot90(label_values, k=turns)
+        rows, columns = label_values.shape
+        if height is None:
+            height = rows / (rows_per_inch if rows_per_inch is not None else 100)
+        if aspect_ratio is None:
+            aspect_ratio = columns / rows
+        fig, ax = plt.subplots(figsize=(height * aspect_ratio, height))
+        plt.close(fig)
+        ax.imshow(
+            image,
+            origin="lower",
+            extent=(0, columns, 0, rows),
+            interpolation="nearest",
+            aspect="auto",
+            **image_kwargs,
+        )
+        boolean = labels.dtype.kind == "b"
+        class_ids = (
+            [True]
+            if boolean
+            else [
+                int(class_id)
+                for class_id in np.unique(label_values)
+                if class_id not in ignore_labels
+            ]
+        )
+        handles = []
+        palette = plt.get_cmap("tab20")
+        fill_image = np.zeros((rows, columns, 4)) if fill else None
+        for class_id in class_ids:
+            region = label_values == class_id
+            if not np.any(region):
+                continue
+            boundary_color = (
+                color
+                if boolean
+                else (colors or {}).get(class_id, palette(class_id % palette.N))
+            )
+            if fill_image is not None:
+                fill_image[region] = to_rgba(boundary_color, alpha=alpha)
+            ax.contour(
+                np.arange(columns + 2) - 0.5,
+                np.arange(rows + 2) - 0.5,
+                np.pad(region, 1, constant_values=False),
+                levels=[0.5],
+                colors=[boundary_color],
+                linewidths=linewidth,
+            )
+            if not boolean:
+                legend_label = legend_names.get(str(class_id), str(class_id))
+                if fill:
+                    handles.append(
+                        Patch(
+                            facecolor=to_rgba(boundary_color, alpha=alpha),
+                            edgecolor=boundary_color,
+                            linewidth=linewidth,
+                            label=legend_label,
+                        )
+                    )
+                else:
+                    handles.append(
+                        Line2D(
+                            [],
+                            [],
+                            color=boundary_color,
+                            linewidth=linewidth,
+                            label=legend_label,
+                        )
+                    )
+        if fill_image is not None:
+            ax.imshow(
+                fill_image,
+                origin="lower",
+                extent=(0, columns, 0, rows),
+                interpolation="nearest",
+                aspect="auto",
+                zorder=1,
+            )
+        if handles:
+            ax.legend(
+                handles=handles, title=variable, loc="upper left", bbox_to_anchor=(1, 1)
+            )
+        ax.set_xlim(0, columns)
+        ax.set_ylim((0, rows) if yincrease else (rows, 0))
+        ax.set_xlabel("line" if rotated else "sample")
+        ax.set_ylabel("sample" if rotated else "line")
+        title = []
+        if "fname" in ds.coords:
+            title.append(f"source: {ds.fname.item()}")
+        details = []
+        if "hole" in ds.coords:
+            details.append(f"hole: {hole_display_name(ds.hole.values, ds.attrs)}")
+        if "box" in ds.coords:
+            details.append(f"box: {ds.box.item()}")
+        details.append(variable)
+        title.append(" | ".join(details))
+        ax.set_title("\n".join(title))
+        return fig
 
 
 @xr.register_dataarray_accessor("viz")
@@ -126,6 +389,7 @@ class VizBox:
         robust_scale: bool = True,
         ymin: float | None = None,
         ymax: float | None = None,
+        original_orientation: bool = False,
     ) -> Figure:
         """Produces plot of spectral feature within single corebox.
 
@@ -147,6 +411,8 @@ class VizBox:
                                            None uses the limit determined by robust_scale.
             ymax (float | None, optional): Upper color-scale limit, not a spatial y-axis limit.
                                            None uses the limit determined by robust_scale.
+            original_orientation (bool): Restore source orientation without resizing.
+                                         Defaults to False.
 
         Raises:
             ValueError: If both limits are supplied and ymax is not greater than ymin.
@@ -158,6 +424,11 @@ class VizBox:
         if ymin is not None and ymax is not None and not ymax > ymin:
             raise ValueError("ymax must be greater than ymin")
         da = self._obj
+        if original_orientation and da.attrs.get("correct_origin", False):
+            da = _prepare_feature_tiff(da, True, False).transpose("line", "sample")
+            da = da.assign_coords(
+                line=np.arange(da.sizes["line"]), sample=np.arange(da.sizes["sample"])
+            )
         text = "source: " + str(da.fname.values) + " \n"
         if "hole" in da.coords:
             text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
@@ -171,7 +442,7 @@ class VizBox:
         else:
             cbar_label = "Feature strength"
 
-        height, aspect_ratio = self._get_image_dimensions(
+        height, aspect_ratio = da.viz._get_image_dimensions(
             height=height, rows_per_inch=rows_per_inch, aspect_ratio=aspect_ratio
         )
 
@@ -213,6 +484,7 @@ class VizBox:
         aspect_ratio: float | None = None,
         rows_per_inch: int | None = None,
         yincrease: bool = False,
+        original_orientation: bool = False,
     ) -> Figure:
         """Extracts bands that correspond to RGB wavelengths and produces RGB image.
 
@@ -227,6 +499,8 @@ class VizBox:
             rows_per_inch (int | None, optional): How many vertical pixels are shown per inch. Defaults to None.
             yincrease (bool, optional): Whether image origin is in the top left or bottom left corner of the image.
                                         Defaults to False (top left).
+            original_orientation (bool): Restore source orientation without resizing.
+                                         Defaults to False.
 
         Raises:
             ValueError: If DataArray doesn't contain wavelengths for RGB.
@@ -236,17 +510,11 @@ class VizBox:
         """
         self._check_dims(req_dims=("line", "sample", "wl"))
         da = self._obj
-        colors = da.sel(wl=[650, 550, 450], method="nearest")
-        ranges = {"R": (625, 750), "G": (500, 565), "B": (450, 485)}
+        if original_orientation:
+            da = _prepare_feature_tiff(da, True, False)
+        colors = _rgb_channels(da).transpose("line", "sample", "wl")
 
-        for value, color in zip(colors.wl, ["R", "G", "B"], strict=True):
-            lo, hi = ranges[color]
-            if not (lo <= value <= hi):
-                raise ValueError(
-                    f"{color} ({value}) was not in range for {color}: {lo}-{hi}"
-                )
-
-        height, aspect_ratio = self._get_image_dimensions(
+        height, aspect_ratio = da.viz._get_image_dimensions(
             height=height, rows_per_inch=rows_per_inch, aspect_ratio=aspect_ratio
         )
         width = aspect_ratio * height

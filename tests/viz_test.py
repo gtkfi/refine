@@ -7,6 +7,384 @@ from refine.accessors.downhole import compute_depth
 from refine.holes import hole_display_name
 
 
+@pytest.fixture
+def overlay_box():
+    return xr.Dataset(
+        {
+            "reflectance": (
+                ("line", "sample", "wl"),
+                np.linspace(0.1, 0.9, 36).reshape(3, 4, 3),
+            ),
+            "mask": (("line", "sample"), np.ones((3, 4), dtype=bool)),
+            "roi": (
+                ("line", "sample"),
+                np.array([[0, 1, 1, 0], [0, 1, 2, 2], [0, 0, 2, 2]]),
+            ),
+        },
+        coords={"wl": [450, 550, 650], "fname": "example", "box": 1},
+    )
+
+
+def test_box_overlay_full_mask_has_closed_image_edge_boundary(overlay_box):
+    original = overlay_box.copy(deep=True)
+    figure = overlay_box.viz.box_overlay("mask", height=2)
+    axes = figure.axes[0]
+    path = axes.collections[0].get_paths()[0]
+    np.testing.assert_array_equal(path.vertices[0], path.vertices[-1])
+    np.testing.assert_allclose(path.vertices.min(axis=0), [0, 0])
+    np.testing.assert_allclose(path.vertices.max(axis=0), [4, 3])
+    assert axes.get_ylim() == (3, 0)
+    assert axes.get_legend() is None
+    np.testing.assert_allclose(
+        axes.images[0].get_array(), original.reflectance.values[:, :, ::-1]
+    )
+    xr.testing.assert_identical(overlay_box, original)
+
+
+@pytest.mark.parametrize("samples", [2, 3, 4])
+@pytest.mark.parametrize("shallow_end", ["top", "bottom"])
+@pytest.mark.parametrize("plot", ["rgb", "feature", "overlay"])
+@pytest.mark.parametrize("orient", [False, True])
+def test_box_plots_restore_original_orientation(
+    overlay_box, samples, shallow_end, plot, orient
+):
+    source = overlay_box.isel(sample=slice(0, samples)).assign_coords(
+        line=np.arange(3), sample=np.arange(samples)
+    )
+    source["spectral_features"] = source.reflectance.mean("wl").assign_coords(
+        feature=2200, metric="strength"
+    )
+    oriented = source.core.orient_ds(shallow_end=shallow_end) if orient else source
+    before = oriented.copy(deep=True)
+
+    def draw(box, **kwargs):
+        if plot == "rgb":
+            return box.reflectance.viz.box_rgb(rows_per_inch=2, **kwargs)
+        if plot == "feature":
+            return box.spectral_features.viz.box_feature(rows_per_inch=2, **kwargs)
+        return box.viz.box_overlay("roi", fill=True, rows_per_inch=2, **kwargs)
+
+    expected = draw(source)
+    restored = draw(oriented, original_orientation=True)
+    default = draw(oriented)
+    current = draw(oriented, original_orientation=False)
+    np.testing.assert_allclose(restored.get_size_inches(), [samples / 2, 1.5])
+    for reference, actual in ((expected, restored), (default, current)):
+        reference_axes, actual_axes = reference.axes[0], actual.axes[0]
+        assert actual_axes.get_xlim() == pytest.approx(reference_axes.get_xlim())
+        assert actual_axes.get_ylim() == pytest.approx(reference_axes.get_ylim())
+        for reference_image, actual_image in zip(
+            reference_axes.images, actual_axes.images, strict=True
+        ):
+            np.testing.assert_allclose(
+                actual_image.get_array(), reference_image.get_array()
+            )
+        for reference_mesh, actual_mesh in zip(
+            reference_axes.collections, actual_axes.collections, strict=True
+        ):
+            np.testing.assert_allclose(
+                actual_mesh.get_array(), reference_mesh.get_array()
+            )
+            for reference_path, actual_path in zip(
+                reference_mesh.get_paths(), actual_mesh.get_paths(), strict=True
+            ):
+                np.testing.assert_allclose(actual_path.vertices, reference_path.vertices)
+    restored.canvas.draw()
+    xr.testing.assert_identical(oriented, before)
+
+
+def test_box_overlay_restores_before_horizontal_rotation_without_padding(overlay_box):
+    source = overlay_box.isel(sample=slice(0, 2)).assign_coords(
+        original_lines=30, original_samples=20
+    )
+    oriented = source.core.orient_ds(shallow_end="bottom")
+    expected = source.viz.box_overlay("roi", fill=True, horizontal=True)
+    restored = oriented.viz.box_overlay(
+        "roi", fill=True, horizontal=True, original_orientation=True
+    )
+    np.testing.assert_allclose(restored.get_size_inches(), expected.get_size_inches())
+    for reference, actual in zip(
+        expected.axes[0].images, restored.axes[0].images, strict=True
+    ):
+        np.testing.assert_array_equal(actual.get_array(), reference.get_array())
+
+
+def test_box_overlay_mean_fallback_and_categorical_legend(overlay_box):
+    box = overlay_box.assign_coords(wl=[1000, 1500, 2000])
+    figure = box.viz.box_overlay(
+        "roi", height=2, colors={2: "red"}, class_names={2: "Core"}
+    )
+    axes = figure.axes[0]
+    image = axes.images[0]
+    np.testing.assert_allclose(image.get_array(), box.reflectance.mean("wl"))
+    assert image.get_clim() == pytest.approx(
+        np.percentile(box.reflectance.mean("wl"), [2, 98])
+    )
+    assert [text.get_text() for text in axes.get_legend().get_texts()] == ["1", "Core"]
+    assert len(axes.collections) == 2
+    assert axes.collections[1].get_edgecolor()[0] == pytest.approx([1, 0, 0, 1])
+    with pytest.raises(ValueError, match="not in range"):
+        box.viz.box_overlay("roi", background="rgb")
+
+
+@pytest.mark.parametrize("yincrease", [False, True])
+@pytest.mark.parametrize("background", ["rgb", "mean"])
+def test_box_overlay_horizontal_rotates_background_and_labels(
+    overlay_box, yincrease, background
+):
+    box = overlay_box.isel(sample=slice(0, 2))
+    original = box.copy(deep=True)
+    unrotated = box.viz.box_overlay(
+        "roi", fill=True, height=2, background=background, yincrease=yincrease
+    )
+    rotated = box.viz.box_overlay(
+        "roi",
+        fill=True,
+        height=2,
+        background=background,
+        yincrease=yincrease,
+        horizontal=True,
+    )
+    turns = -1 if yincrease else 1
+    for before, after in zip(
+        unrotated.axes[0].images, rotated.axes[0].images, strict=True
+    ):
+        np.testing.assert_array_equal(
+            after.get_array(), np.rot90(before.get_array(), k=turns)
+        )
+        original_top = -1 if yincrease else 0
+        np.testing.assert_array_equal(
+            after.get_array()[original_top, 0], before.get_array()[original_top, -1]
+        )
+        assert after.get_extent() == [0, 3, 0, 2]
+    np.testing.assert_allclose(rotated.get_size_inches(), [3, 2])
+    assert rotated.axes[0].get_xlabel() == "line"
+    assert rotated.axes[0].get_ylabel() == "sample"
+    for before, after in zip(
+        unrotated.axes[0].collections, rotated.axes[0].collections, strict=True
+    ):
+        vertices = before.get_paths()[0].vertices
+        expected = (
+            np.column_stack((vertices[:, 1], 2 - vertices[:, 0]))
+            if not yincrease
+            else np.column_stack((3 - vertices[:, 1], vertices[:, 0]))
+        )
+        actual = after.get_paths()[0].vertices
+        for vertex in actual:
+            assert np.any(np.all(np.isclose(expected, vertex), axis=1))
+    rotated.canvas.draw()
+    xr.testing.assert_identical(box, original)
+
+
+def test_box_overlay_horizontal_preserves_landscape_and_uses_rotated_sizing(overlay_box):
+    normal = overlay_box.viz.box_overlay("mask", height=2)
+    horizontal = overlay_box.viz.box_overlay("mask", horizontal=True, height=2)
+    np.testing.assert_array_equal(
+        normal.axes[0].images[0].get_array(), horizontal.axes[0].images[0].get_array()
+    )
+    np.testing.assert_allclose(normal.get_size_inches(), horizontal.get_size_inches())
+    portrait = overlay_box.isel(sample=slice(0, 2))
+    scaled = portrait.viz.box_overlay("mask", horizontal=True, rows_per_inch=2)
+    np.testing.assert_allclose(scaled.get_size_inches(), [1.5, 1])
+    custom = portrait.viz.box_overlay("mask", horizontal=True, height=2, aspect_ratio=4)
+    np.testing.assert_allclose(custom.get_size_inches(), [8, 2])
+
+
+@pytest.mark.parametrize("variable", ["mask", "roi"])
+@pytest.mark.parametrize("alpha", [0, 0.25, 1])
+def test_box_overlay_fill_colors_and_opacity(overlay_box, variable, alpha):
+    overlay_box["mask"].values[1, 1] = False
+    original = overlay_box.copy(deep=True)
+    figure = overlay_box.viz.box_overlay(
+        variable,
+        fill=True,
+        alpha=alpha,
+        color="red",
+        colors={1: "red", 2: "blue"},
+        height=2,
+    )
+    axes = figure.axes[0]
+    fill_image = axes.images[1]
+    rgba = fill_image.get_array()
+    labels = overlay_box[variable].values
+    selected = labels != 0
+    np.testing.assert_array_equal(rgba[:, :, 3], np.where(selected, alpha, 0))
+    np.testing.assert_allclose(
+        rgba[labels == 1],
+        np.tile([1, 0, 0, alpha], (np.sum(labels == 1), 1)),
+    )
+    if variable == "roi":
+        np.testing.assert_allclose(
+            rgba[labels == 2],
+            np.tile([0, 0, 1, alpha], (np.sum(labels == 2), 1)),
+        )
+        handles = axes.get_legend().legend_handles
+        assert handles[0].get_facecolor() == pytest.approx((1, 0, 0, alpha))
+        assert handles[0].get_edgecolor() == pytest.approx((1, 0, 0, 1))
+    else:
+        assert axes.get_legend() is None
+    for boundary in axes.collections:
+        assert np.all(boundary.get_edgecolor()[:, 3] == 1)
+        assert boundary.get_zorder() > fill_image.get_zorder()
+    assert fill_image.get_extent() == axes.images[0].get_extent()
+    figure.canvas.draw()
+    xr.testing.assert_identical(overlay_box, original)
+
+
+def test_box_overlay_fill_default_alpha_and_explicit_disable(overlay_box):
+    filled = overlay_box.viz.box_overlay("roi", fill=True, height=2)
+    assert filled.axes[0].images[1].get_array()[0, 1, 3] == 0.25
+    outlines = overlay_box.viz.box_overlay("roi", fill=False, height=2)
+    assert len(outlines.axes[0].images) == 1
+
+
+@pytest.mark.parametrize("variable", ["mask", "roi"])
+def test_box_overlay_empty_fill_is_transparent(overlay_box, variable):
+    overlay_box[variable] = xr.zeros_like(overlay_box[variable])
+    figure = overlay_box.viz.box_overlay(variable, fill=True, height=2)
+    assert not np.any(figure.axes[0].images[1].get_array())
+    assert not figure.axes[0].collections
+
+
+@pytest.mark.parametrize("variable", ["roi", "class_prediction_hgb"])
+@pytest.mark.parametrize(
+    "class_names, expected",
+    [
+        (True, ["core", "box"]),
+        (False, ["1", "2"]),
+        (None, ["1", "2"]),
+        ({1: "Custom core"}, ["Custom core", "2"]),
+    ],
+)
+def test_box_overlay_class_names_metadata(overlay_box, variable, class_names, expected):
+    overlay_box.attrs["roi_classes"] = {
+        "0": "Unclassified", "1": "core", "2": "box"
+    }
+    overlay_box[variable] = overlay_box.roi
+    original = overlay_box.copy(deep=True)
+    figure = overlay_box.viz.box_overlay(variable, class_names=class_names, height=2)
+    assert [
+        text.get_text() for text in figure.axes[0].get_legend().get_texts()
+    ] == expected
+    xr.testing.assert_identical(overlay_box, original)
+
+
+@pytest.mark.parametrize("metadata", [{}, {"1": "core"}, {1: "core"}])
+def test_box_overlay_class_names_missing_metadata_falls_back_to_ids(overlay_box, metadata):
+    if metadata:
+        overlay_box.attrs["roi_classes"] = metadata
+    figure = overlay_box.viz.box_overlay("roi", class_names=True, height=2)
+    assert [
+        text.get_text() for text in figure.axes[0].get_legend().get_texts()
+    ] == (["core", "2"] if metadata else ["1", "2"])
+
+
+@pytest.mark.parametrize("variable", ["mask", "roi"])
+def test_box_overlay_empty_regions_have_no_boundaries(overlay_box, variable):
+    overlay_box[variable] = xr.zeros_like(overlay_box[variable])
+    figure = overlay_box.viz.box_overlay(variable, height=2)
+    assert not figure.axes[0].collections
+    assert figure.axes[0].get_legend() is None
+    figure.canvas.draw()
+
+
+def test_box_overlay_mean_ignores_nonfinite_bands(overlay_box):
+    overlay_box.reflectance.values[0, 0] = [np.nan, 0.4, np.inf]
+    overlay_box.reflectance.values[0, 1] = np.nan
+    original = overlay_box.copy(deep=True)
+    figure = overlay_box.viz.box_overlay("mask", background="mean", height=2)
+    image = figure.axes[0].images[0]
+    assert image.get_array()[0, 0] == pytest.approx(0.4)
+    assert np.ma.getmaskarray(image.get_array())[0, 1]
+    finite_mean = np.asarray(image.get_array().compressed())
+    assert image.get_clim() == pytest.approx(np.percentile(finite_mean, [2, 98]))
+    figure.canvas.draw()
+    xr.testing.assert_identical(overlay_box, original)
+
+
+@pytest.mark.parametrize("value", [np.nan, 0.5])
+def test_box_overlay_mean_handles_all_missing_or_constant_background(overlay_box, value):
+    overlay_box.reflectance.values[:] = value
+    figure = overlay_box.viz.box_overlay("mask", background="mean", height=2)
+    assert np.all(np.isfinite(figure.axes[0].images[0].get_clim()))
+    figure.canvas.draw()
+
+
+def test_box_overlay_integer_rgb_scaling(overlay_box):
+    overlay_box["reflectance"] = (overlay_box.reflectance * 10000).astype("uint16")
+    figure = overlay_box.viz.box_overlay("mask", height=2)
+    np.testing.assert_allclose(
+        figure.axes[0].images[0].get_array(),
+        overlay_box.reflectance.values[:, :, ::-1] / 10000,
+    )
+
+
+def test_box_overlay_transposed_dimensions_and_orientation(overlay_box):
+    figure = overlay_box.transpose("wl", "sample", "line").viz.box_overlay(
+        "mask", height=2, aspect_ratio=2, yincrease=True
+    )
+    assert figure.axes[0].get_ylim() == (0, 3)
+    np.testing.assert_allclose(figure.get_size_inches(), [4, 2])
+    np.testing.assert_allclose(
+        figure.axes[0].images[0].get_array(),
+        overlay_box.reflectance.values[:, :, ::-1],
+    )
+
+
+def test_box_overlay_class_colors_are_stable_across_class_subsets(overlay_box):
+    all_classes = overlay_box.viz.box_overlay("roi", height=2)
+    subset = overlay_box.assign(roi=overlay_box.roi.where(overlay_box.roi == 2, 0))
+    only_second = subset.viz.box_overlay("roi", height=2)
+    np.testing.assert_allclose(
+        all_classes.axes[0].collections[1].get_edgecolor(),
+        only_second.axes[0].collections[0].get_edgecolor(),
+    )
+    include_zero = overlay_box.viz.box_overlay("roi", ignore_labels=(), height=2)
+    assert [
+        text.get_text() for text in include_zero.axes[0].get_legend().get_texts()
+    ] == ["0", "1", "2"]
+
+
+def test_box_overlay_mask_hole_has_inner_and_outer_boundaries(overlay_box):
+    overlay_box["mask"].values[1, 1] = False
+    figure = overlay_box.viz.box_overlay("mask", height=2)
+    path = figure.axes[0].collections[0].get_paths()[0]
+    assert np.count_nonzero(path.codes == path.MOVETO) == 2
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"background": "pca"}, "background"),
+        ({"linewidth": 0}, "linewidth"),
+        ({"linewidth": np.nan}, "linewidth"),
+        ({"height": -1}, "height"),
+        ({"aspect_ratio": 0}, "aspect_ratio"),
+        ({"rows_per_inch": np.inf}, "rows_per_inch"),
+        ({"alpha": -0.1}, "alpha"),
+        ({"alpha": 1.1}, "alpha"),
+        ({"alpha": np.nan}, "alpha"),
+        ({"alpha": np.inf}, "alpha"),
+    ],
+)
+def test_box_overlay_rejects_invalid_plot_options(overlay_box, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        overlay_box.viz.box_overlay("mask", **kwargs)
+
+
+def test_box_overlay_rejects_invalid_data(overlay_box):
+    with pytest.raises(ValueError, match="select a single box"):
+        overlay_box.expand_dims(box=[1]).viz.box_overlay("mask")
+    with pytest.raises(ValueError, match="Overlay must have dimensions"):
+        overlay_box.assign(bad=overlay_box.roi.isel(line=0)).viz.box_overlay("bad")
+    with pytest.raises(TypeError, match="boolean or integer"):
+        overlay_box.assign(roi=overlay_box.roi.astype(float)).viz.box_overlay("roi")
+    with pytest.raises(KeyError):
+        overlay_box.viz.box_overlay("missing")
+    with pytest.raises(KeyError):
+        overlay_box.drop_vars("reflectance").viz.box_overlay("mask")
+
+
 @pytest.mark.parametrize(
     "metric, label",
     [("strength", "Feature strength"), ("position", "Feature position (nm)")],
