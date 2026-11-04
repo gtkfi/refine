@@ -158,16 +158,19 @@ class VizDataset:
             except ValueError:
                 if background == "rgb":
                     raise
+        vmin: float | None = None
+        vmax: float | None = None
         if rgb is None:
             image = reflectance.where(np.isfinite(reflectance)).mean("wl").values
             finite = image[np.isfinite(image)]
             limits = np.percentile(finite, [2, 98]) if finite.size else (0, 1)
-            image_kwargs = {"cmap": "gray", "vmin": limits[0], "vmax": limits[1]}
+            cmap = "gray"
+            vmin, vmax = float(limits[0]), float(limits[1])
         else:
             scale = 10000 if rgb.dtype.kind in ("i", "u") else 1
             image = np.clip(rgb.values / scale, 0, 1)
             image = np.where(np.isfinite(image), image, 0)
-            image_kwargs = {}
+            cmap = None
 
         rotated = horizontal and label_values.shape[0] > label_values.shape[1]
         if rotated:
@@ -187,7 +190,9 @@ class VizDataset:
             extent=(0, columns, 0, rows),
             interpolation="nearest",
             aspect="auto",
-            **image_kwargs,
+            cmap=cmap,
+            vmin=vmin,
+            vmax=vmax,
         )
         boolean = labels.dtype.kind == "b"
         class_ids = (
@@ -199,7 +204,7 @@ class VizDataset:
                 if class_id not in ignore_labels
             ]
         )
-        handles = []
+        handles: list[Patch | Line2D] = []
         palette = plt.get_cmap("tab20")
         fill_image = np.zeros((rows, columns, 4)) if fill else None
         for class_id in class_ids:
