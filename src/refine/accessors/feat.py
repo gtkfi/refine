@@ -372,13 +372,11 @@ class Feature:
         computed_features, feature_ids, feature_associations = [], [], []
 
         for feature in features.itertuples(index=False):
-            if feature.feature_start_nm == feature.feature_end_nm:
-                feature_start, feature_end = feature.cr_start_nm, feature.cr_end_nm
-            else:
-                feature_start, feature_end = (
-                    feature.feature_start_nm,
-                    feature.feature_end_nm,
-                )
+            feature_start = cast(float, feature.feature_start_nm)
+            feature_end = cast(float, feature.feature_end_nm)
+            if feature_start == feature_end:
+                feature_start = cast(float, feature.cr_start_nm)
+                feature_end = cast(float, feature.cr_end_nm)
 
             if (feature.cr_start_nm >= ds.wl.min().item()) and (
                 feature.cr_end_nm <= ds.wl.max().item()
