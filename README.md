@@ -7,6 +7,8 @@ Python library for hyperspectral drill core data analysis.
 
 ## Installation
 
+Requires Python 3.12.3 or newer.
+
 REFFINE is currently actively developed and easiest way to install it is via [hatch](https://hatch.pypa.io/).
 
 ```bash
@@ -28,4 +30,3 @@ examples, input requirements, and evaluation caveats.
 
 See the [developer guide](docs/developer_guide.md) for test commands,
 implementation notes, compatibility checks, and benchmarks.
-
