@@ -55,6 +55,115 @@ def test_quadratic_fit_chunk_recovers_known_parabola_positions_and_depths() -> N
     np.testing.assert_allclose(depths, 1.0 - vertex_reflectances, rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("peak", [False, True])
+@pytest.mark.parametrize("policy", ["nan", "zero"])
+def test_fit_quadratic_non_detection_policy(lazy, peak, policy):
+    spectra = np.array([
+        [1.0, 0.8, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.7, 0.8, 1.0],
+        [1.0, 0.8, 0.7],
+        [1.0, 0.95, 1.0],
+        [1.0, 0.8, 1.0],
+    ])
+    if peak:
+        spectra = 1.0 - spectra
+    dataset = xr.Dataset(
+        {
+            "continuum_removed": (("box", "line", "sample", "wl"), spectra[None, None]),
+            "mask": (("box", "line", "sample"), [[[True] * 5 + [False]]]),
+        },
+        coords={"wl": [-1.0, 0.0, 1.0]},
+    )
+    before = dataset.copy(deep=True)
+    if lazy:
+        dataset = dataset.chunk({"sample": 2, "wl": -1})
+    result = dataset.spectral.fit_quadratic(
+        min_strength=0.1, peak=peak, non_detection=policy
+    )
+    assert (result.feature_strength.chunks is not None) == lazy
+    assert result.feature_strength.attrs["non_detection"] == policy
+    result = result.compute()
+    missing = 0.0 if policy == "zero" else np.nan
+    np.testing.assert_allclose(
+        result.feature_strength.values.ravel(),
+        [0.2, missing, missing, missing, missing, np.nan],
+    )
+    np.testing.assert_allclose(
+        result.feature_position.values.ravel(), [0.0] + [np.nan] * 5
+    )
+    xr.testing.assert_equal(result["mask"], before["mask"])
+    xr.testing.assert_identical(dataset.compute(), before)
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("feature_type", ["trough", "peak"])
+@pytest.mark.parametrize("policy", ["nan", "zero"])
+@pytest.mark.parametrize("method", ["single", "batch"])
+def test_feature_non_detection_policy(tmp_path, lazy, feature_type, policy, method):
+    spectra = np.array([
+        [0.5, 0.5, 0.4, 0.5, 0.5],
+        [0.5, 0.5, 0.5, 0.5, 0.5],
+        [0.5, 0.5, 0.4, 0.5, 0.5],
+    ])
+    if feature_type == "peak":
+        spectra = 1.0 - spectra
+    dataset = xr.Dataset(
+        {
+            "reflectance": (("box", "line", "sample", "wl"), spectra[None, None]),
+            "mask": (("box", "line", "sample"), [[[True] * 2 + [False]]]),
+        },
+        coords={"wl": [2180., 2190., 2200., 2210., 2220.]},
+    )
+    before = dataset.copy(deep=True)
+    if lazy:
+        dataset = dataset.chunk({"sample": 2, "wl": -1})
+    if method == "single":
+        result = dataset.feat.compute_feature(
+            (2180, 2220), (2190, 2210), feature_type=feature_type,
+            non_detection=policy,
+        )
+    else:
+        feature_csv = tmp_path / "features.csv"
+        pd.DataFrame([dict(
+            feature=2200, absorption_type=feature_type,
+            cr_start_nm=2180, cr_end_nm=2220,
+            feature_start_nm=2190, feature_end_nm=2210, association="test",
+        )]).to_csv(feature_csv, sep=";", index=False)
+        result = dataset.feat.compute_features(feature_csv, non_detection=policy)
+    assert (result.spectral_features.chunks is not None) == lazy
+    assert result.spectral_features.attrs["non_detection"] == policy
+    computed = result.compute()
+    strength = 0.1 if feature_type == "peak" else 0.2
+    missing = 0.0 if policy == "zero" else np.nan
+    np.testing.assert_allclose(
+        computed.spectral_features.sel(metric="strength").values.ravel(),
+        [strength, missing, np.nan],
+    )
+    np.testing.assert_allclose(
+        computed.spectral_features.sel(metric="position").values.ravel(),
+        [2200., np.nan, np.nan],
+    )
+    xr.testing.assert_identical(dataset.compute(), before)
+    xr.testing.assert_equal(computed["mask"], before["mask"])
+
+
+@pytest.mark.parametrize("method", ["spectral", "single", "batch"])
+def test_non_detection_rejects_invalid_policy(method):
+    dataset = xr.Dataset(
+        {"reflectance": (("box", "line", "sample", "wl"), [[[[0.5, 0.4, 0.5]]]])},
+        coords={"wl": [2190., 2200., 2210.]},
+    )
+    with pytest.raises(ValueError, match="non_detection must be"):
+        if method == "spectral":
+            dataset.spectral.fit_quadratic(non_detection="invalid")
+        elif method == "single":
+            dataset.feat.compute_feature((2190, 2210), (2190, 2210), non_detection="invalid")
+        else:
+            dataset.feat.compute_features(non_detection="invalid")
+
+
 @pytest.mark.parametrize("background", [-0.02, 0.0, 0.1])
 def test_lower_hull_subtraction_recovers_peak(background: float) -> None:
     wl = np.array([10900.0, 11190.0, 11300.0, 11420.0, 11800.0])
@@ -513,7 +622,8 @@ def test_compute_feature_defaults_and_associations(
 @pytest.mark.parametrize("lazy", [False, True])
 @pytest.mark.parametrize("feature_type", ["trough", "peak"])
 @pytest.mark.parametrize("min_strength", [-1.0, 0.3])
-def test_compute_feature_strength_threshold(feature_type, min_strength, lazy) -> None:
+@pytest.mark.parametrize("policy", ["nan", "zero"])
+def test_compute_feature_strength_threshold(feature_type, min_strength, lazy, policy) -> None:
     reflectance = [0.5, 0.7, 0.5] if feature_type == "peak" else [0.5, 0.4, 0.5]
     ds = xr.Dataset(
         {
@@ -529,9 +639,14 @@ def test_compute_feature_strength_threshold(feature_type, min_strength, lazy) ->
         (2190, 2210),
         feature_type=feature_type,
         min_strength=min_strength,
+        non_detection=policy,
     ).compute()
     if min_strength >= 0:
-        assert np.isnan(result.spectral_features.sel(metric="strength").item())
+        strength = result.spectral_features.sel(metric="strength").item()
+        if policy == "zero":
+            assert strength == 0.0
+        else:
+            assert np.isnan(strength)
         assert np.isnan(result.spectral_features.sel(metric="position").item())
     else:
         assert result.spectral_features.sel(metric="strength").item() == pytest.approx(
