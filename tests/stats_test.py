@@ -94,3 +94,64 @@ def test_box_stats_rejects_invalid_quantiles(box_values, quantiles):
 def test_box_stats_rejects_extra_dimensions(box_values):
     with pytest.raises(ValueError, match="Please reduce extra dimensions"):
         box_values.expand_dims(wl=[800]).stats.box_stats()
+
+
+@pytest.mark.parametrize("shape", [(4, 3), (3, 4), (3, 3)])
+@pytest.mark.parametrize("shallow_end", ["top", "bottom"])
+@pytest.mark.parametrize("mode", ["max", "min"])
+@pytest.mark.parametrize("cropped", [False, True])
+def test_topk_cells_original_coordinates(shape, shallow_end, mode, cropped):
+    values = np.arange(2 * np.prod(shape), dtype=float).reshape(2, *shape)
+    values[0, 0, 0] = np.nan
+    source = xr.Dataset(
+        {"strength": (("box", "line", "sample"), values)},
+        coords={
+            "box": [5, 8],
+            "line": np.arange(shape[0]) + 20,
+            "sample": np.arange(shape[1]) + 100,
+        },
+    ).chunk({"box": 1, "line": 2, "sample": 2})
+    if cropped:
+        source = source.assign_coords(
+            original_lines=("box", [shape[0] + 10, shape[0] + 20]),
+            original_samples=("box", [shape[1] + 10, shape[1] + 20]),
+        )
+    oriented = source.core.orient_ds(shallow_end=shallow_end)
+    before = oriented.copy(deep=True)
+    result = oriented.strength.stats.topk_cells(k=10, mode=mode)
+    expected = source.strength.stats.topk_cells(k=10, mode=mode)
+    pd.testing.assert_frame_equal(result, expected)
+    current = oriented.strength.stats.topk_cells(
+        k=10, mode=mode, original_orientation=False
+    )
+    np.testing.assert_array_equal(result.strength, current.strength)
+    for row in current.to_dict("records"):
+        value = oriented.strength.sel(
+            box=row["box"], line=row["line"], sample=row["sample"]
+        ).compute()
+        assert float(value) == row["strength"]
+    xr.testing.assert_identical(oriented, before)
+
+
+def test_topk_cells_unoriented_coordinates_unchanged(box_values):
+    data = box_values.chunk({"box": 1})
+    pd.testing.assert_frame_equal(
+        data.stats.topk_cells(k=3),
+        data.stats.topk_cells(k=3, original_orientation=False),
+    )
+
+
+@pytest.mark.parametrize(
+    "missing", ["original_lines", "original_samples", "orientation_shallow_end"]
+)
+def test_topk_cells_requires_orientation_metadata(box_values, missing):
+    oriented = (
+        box_values.chunk({"box": 1}).to_dataset(name="strength").core.orient_ds().strength
+    )
+    if missing in oriented.coords:
+        oriented = oriented.drop_vars(missing)
+    else:
+        oriented.attrs.pop(missing)
+    with pytest.raises(ValueError, match="Spatial restoration|orientation_shallow_end"):
+        oriented.stats.topk_cells()
+    oriented.stats.topk_cells(k=3, original_orientation=False)

@@ -7,6 +7,8 @@ from typing import Literal
 import pandas as pd
 import xarray as xr
 
+from refine.accessors.write import _prepare_feature_tiff
+
 ERROR_MSG = (
     "Selection and aggregation can only be conducted with datasets containing the dimensions: 'box', 'line', and 'sample'. "
     "Please reduce extra dimensions using `.isel` or `.sel` before proceeding."
@@ -70,24 +72,35 @@ class Stats:
         return df[['box', *computed_stats.data_vars]]
 
 
-    def topk_cells(self, k: int = 100, mode: Literal["max", "min"] = "max") -> pd.DataFrame:   
+    def topk_cells(
+        self,
+        k: int = 100,
+        mode: Literal["max", "min"] = "max",
+        original_orientation: bool = True,
+    ) -> pd.DataFrame:
         """Return top-k or bottom-k cells from the DataArray as a table.
 
         Flattens the (box, line, sample) structure, selects the k largest or smallest
         values, and returns their coordinates with corresponding data values. NaNs are
         ignored in the final output. Top-k can be used e.g., with absorption depth while
-        bottom-k could be used with absorption position.
+        bottom-k could be used with absorption position. Orientation conversion
+        changes only the returned coordinates, not ranking or values.
 
         Args:
             k (int, optional): Number of cells to return. Must be >= 1. Defaults to 100.
             mode (str, optional): Selection mode, either "max" (largest values) or
                 "min" (smallest values). Defaults to "max".
+            original_orientation (bool): Return coordinates in the original input
+                image orientation by undoing recorded core flips and axis swaps.
+                Defaults to True. False retains coordinates from this array.
+                Arrays without recorded orientation are unchanged.
 
         Returns:
             pd.DataFrame: Table with columns (box, line, sample, value), sorted by value.
 
         Raises:
-            ValueError: If k < 1 or mode is not "max" or "min".
+            ValueError: If k < 1, mode is invalid, or required orientation
+                metadata is missing or invalid.
         """
         da = self._da
         _validate_dims(da)
@@ -96,6 +109,14 @@ class Stats:
             raise ValueError("k must be >= 1")
         if mode not in {"max", "min"}:
             raise ValueError("mode must be 'max' or 'min'")
+
+        coordinate_maps = []
+        if original_orientation and da.attrs.get("correct_origin", False):
+            for box_position in range(da.sizes["box"]):
+                box = da.isel(box=box_position)
+                restored = _prepare_feature_tiff(box, True, False)
+                swapped = bool(box.original_lines <= box.original_samples)
+                coordinate_maps.append((box, restored, swapped))
 
         stacked = da.stack(cell=("box", "line", "sample"))
         n_cells = stacked.sizes["cell"]
@@ -123,5 +144,16 @@ class Stats:
             .head(k_eff)
             .reset_index(drop=True)
         )
+
+        for box, restored, swapped in coordinate_maps:
+            rows = df["box"] == box.box.item()
+            current_lines = df.loc[rows, "sample" if swapped else "line"]
+            current_samples = df.loc[rows, "line" if swapped else "sample"]
+            line_positions = restored.get_index("line").get_indexer(current_lines)
+            sample_positions = restored.get_index("sample").get_indexer(current_samples)
+            source_lines = box["sample" if swapped else "line"].values
+            source_samples = box["line" if swapped else "sample"].values
+            df.loc[rows, "line"] = source_lines[line_positions]
+            df.loc[rows, "sample"] = source_samples[sample_positions]
 
         return df[["box", "line", "sample", value_col]]
