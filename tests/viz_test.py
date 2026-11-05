@@ -45,8 +45,9 @@ def test_box_overlay_full_mask_has_closed_image_edge_boundary(overlay_box):
 @pytest.mark.parametrize("shallow_end", ["top", "bottom"])
 @pytest.mark.parametrize("plot", ["rgb", "feature", "overlay"])
 @pytest.mark.parametrize("orient", [False, True])
+@pytest.mark.parametrize("clean", [False, True])
 def test_box_plots_restore_original_orientation(
-    overlay_box, samples, shallow_end, plot, orient
+    overlay_box, samples, shallow_end, plot, orient, clean
 ):
     source = overlay_box.isel(sample=slice(0, samples)).assign_coords(
         line=np.arange(3), sample=np.arange(samples)
@@ -59,10 +60,14 @@ def test_box_plots_restore_original_orientation(
 
     def draw(box, **kwargs):
         if plot == "rgb":
-            return box.reflectance.viz.box_rgb(rows_per_inch=2, **kwargs)
+            return box.reflectance.viz.box_rgb(rows_per_inch=2, clean=clean, **kwargs)
         if plot == "feature":
-            return box.spectral_features.viz.box_feature(rows_per_inch=2, **kwargs)
-        return box.viz.box_overlay("roi", fill=True, rows_per_inch=2, **kwargs)
+            return box.spectral_features.viz.box_feature(
+                rows_per_inch=2, clean=clean, **kwargs
+            )
+        return box.viz.box_overlay(
+            "roi", fill=True, rows_per_inch=2, clean=clean, **kwargs
+        )
 
     expected = draw(source)
     restored = draw(oriented, original_orientation=True)
@@ -91,6 +96,70 @@ def test_box_plots_restore_original_orientation(
                 np.testing.assert_allclose(actual_path.vertices, reference_path.vertices)
     restored.canvas.draw()
     xr.testing.assert_identical(oriented, before)
+
+
+@pytest.mark.parametrize("plot", ["rgb", "feature", "overlay-mask", "overlay-roi"])
+@pytest.mark.parametrize("clean", [False, True])
+@pytest.mark.parametrize("yincrease", [False, True])
+def test_box_plots_clean_mode(overlay_box, plot, clean, yincrease):
+    source = overlay_box.isel(sample=slice(0, 2))
+    source["spectral_features"] = source.reflectance.mean("wl").assign_coords(
+        feature=2200, metric="strength"
+    )
+    before = source.copy(deep=True)
+
+    def draw(**kwargs):
+        if plot == "rgb":
+            return source.reflectance.viz.box_rgb(
+                height=2, yincrease=yincrease, **kwargs
+            )
+        if plot == "feature":
+            return source.spectral_features.viz.box_feature(
+                height=2, yincrease=yincrease, **kwargs
+            )
+        variable = "mask" if plot == "overlay-mask" else "roi"
+        return source.viz.box_overlay(
+            variable, height=2, yincrease=yincrease, fill=True, horizontal=True, **kwargs
+        )
+
+    default = draw()
+    figure = draw(clean=clean)
+    axes = figure.axes[0]
+    reference = default.axes[0]
+
+    assert axes.axison is not clean
+    assert axes.get_title() == ("" if clean else reference.get_title())
+    assert axes.get_xlabel() == ("" if clean else reference.get_xlabel())
+    assert axes.get_ylabel() == ("" if clean else reference.get_ylabel())
+    assert not axes.texts
+    assert len(figure.axes) == (2 if plot == "feature" and not clean else 1)
+    if plot == "overlay-roi":
+        assert (axes.get_legend() is None) is clean
+    else:
+        assert axes.get_legend() is None
+    assert axes.get_xlim() == pytest.approx(reference.get_xlim())
+    assert axes.get_ylim() == pytest.approx(reference.get_ylim())
+    np.testing.assert_allclose(figure.get_size_inches(), default.get_size_inches())
+    for image, expected in zip(axes.images, reference.images, strict=True):
+        np.testing.assert_array_equal(image.get_array(), expected.get_array())
+        assert image.get_clim() == expected.get_clim()
+    for collection, expected in zip(
+        axes.collections, reference.collections, strict=True
+    ):
+        np.testing.assert_array_equal(collection.get_array(), expected.get_array())
+        assert collection.get_clim() == expected.get_clim()
+        np.testing.assert_array_equal(
+            collection.get_facecolor(), expected.get_facecolor()
+        )
+        for path, expected_path in zip(
+            collection.get_paths(), expected.get_paths(), strict=True
+        ):
+            np.testing.assert_array_equal(path.vertices, expected_path.vertices)
+    if plot == "feature" and clean:
+        assert axes.collections[0].colorbar is None
+        assert axes.get_position().width > reference.get_position().width
+    figure.canvas.draw()
+    xr.testing.assert_identical(source, before)
 
 
 def test_box_overlay_restores_before_horizontal_rotation_without_padding(overlay_box):
@@ -506,6 +575,7 @@ def box_feature_data() -> xr.DataArray:
 
 
 @pytest.mark.parametrize("robust_scale", [True, False])
+@pytest.mark.parametrize("clean", [False, True])
 @pytest.mark.parametrize(
     "limits",
     [
@@ -520,6 +590,7 @@ def box_feature_data() -> xr.DataArray:
 def test_box_feature_color_limits(
     box_feature_data: xr.DataArray,
     robust_scale: bool,
+    clean: bool,
     limits: dict[str, float | None],
 ) -> None:
     original = box_feature_data.copy(deep=True)
@@ -529,12 +600,15 @@ def test_box_feature_color_limits(
             expected[index] = limits[bound]
 
     figure = box_feature_data.viz.box_feature(
-        height=2, aspect_ratio=1, robust_scale=robust_scale, **limits
+        height=2, aspect_ratio=1, robust_scale=robust_scale, clean=clean, **limits
     )
 
     image = figure.axes[0].collections[0]
     assert image.get_clim() == pytest.approx(expected)
-    assert (image.colorbar.vmin, image.colorbar.vmax) == pytest.approx(expected)
+    if clean:
+        assert image.colorbar is None
+    else:
+        assert (image.colorbar.vmin, image.colorbar.vmax) == pytest.approx(expected)
     np.testing.assert_array_equal(image.get_array().reshape(original.shape), original.values)
     xr.testing.assert_identical(box_feature_data, original)
 
@@ -546,6 +620,48 @@ def test_box_feature_rejects_invalid_color_limits(
 ) -> None:
     with pytest.raises(ValueError, match="ymax must be greater than ymin"):
         box_feature_data.viz.box_feature(robust_scale=robust_scale, ymin=ymin, ymax=ymax)
+
+
+@pytest.mark.parametrize("shape", [(4, 2), (2, 4), (3, 3)])
+@pytest.mark.parametrize("clean", [False, True])
+@pytest.mark.parametrize("yincrease", [False, True])
+def test_box_feature_horizontal(shape, clean, yincrease):
+    source = xr.DataArray(
+        np.arange(np.prod(shape)).reshape(shape),
+        dims=("line", "sample"),
+        coords={"fname": "example", "box": 1, "feature": 799, "metric": "strength"},
+    )
+    before = source.copy(deep=True)
+    figure = source.viz.box_feature(
+        horizontal=True, rows_per_inch=2, clean=clean, yincrease=yincrease
+    )
+    expected = np.rot90(source.values) if shape[0] > shape[1] else source.values
+    axes = figure.axes[0]
+    np.testing.assert_array_equal(axes.collections[0].get_array(), expected)
+    np.testing.assert_allclose(
+        figure.get_size_inches(), [expected.shape[1] / 2, expected.shape[0] / 2]
+    )
+    assert (axes.get_ylim()[0] < axes.get_ylim()[1]) == yincrease
+    xr.testing.assert_identical(source, before)
+
+
+@pytest.mark.parametrize("shallow_end", ["top", "bottom"])
+def test_box_feature_restores_before_horizontal_rotation(overlay_box, shallow_end):
+    source = overlay_box.isel(sample=slice(0, 2))
+    source["spectral_features"] = source.reflectance.mean("wl").assign_coords(
+        feature=799, metric="strength"
+    )
+    oriented = source.core.orient_ds(shallow_end=shallow_end)
+    before = oriented.copy(deep=True)
+    figure = oriented.spectral_features.viz.box_feature(
+        original_orientation=True, horizontal=True, height=2, aspect_ratio=4
+    )
+    np.testing.assert_array_equal(
+        figure.axes[0].collections[0].get_array(),
+        np.rot90(source.spectral_features.values),
+    )
+    np.testing.assert_allclose(figure.get_size_inches(), [8, 2])
+    xr.testing.assert_identical(oriented, before)
 
 
 def test_compute_depth_accepts_string_hole_depth_keys():

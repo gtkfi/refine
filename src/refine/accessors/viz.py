@@ -51,6 +51,7 @@ class VizDataset:
         alpha: float = 0.25,
         horizontal: bool = False,
         original_orientation: bool = False,
+        clean: bool = False,
     ) -> Figure:
         """Outline a boolean mask or integer classes over unmasked reflectance.
 
@@ -86,6 +87,9 @@ class VizDataset:
                 cropped pixels or pad to the original image size. Applied to
                 both reflectance and labels before any horizontal display
                 rotation. Data without recorded core orientation is unchanged.
+                Defaults to False.
+            clean: Hide legends, titles, axis labels, ticks, and axis frames.
+                Leaves image data, colors, sizing, and orientation unchanged.
                 Defaults to False.
 
         Returns:
@@ -226,7 +230,7 @@ class VizDataset:
                 colors=[boundary_color],
                 linewidths=linewidth,
             )
-            if not boolean:
+            if not boolean and not clean:
                 legend_label = legend_names.get(str(class_id), str(class_id))
                 if fill:
                     handles.append(
@@ -262,19 +266,22 @@ class VizDataset:
             )
         ax.set_xlim(0, columns)
         ax.set_ylim((0, rows) if yincrease else (rows, 0))
-        ax.set_xlabel("line" if rotated else "sample")
-        ax.set_ylabel("sample" if rotated else "line")
-        title = []
-        if "fname" in ds.coords:
-            title.append(f"source: {ds.fname.item()}")
-        details = []
-        if "hole" in ds.coords:
-            details.append(f"hole: {hole_display_name(ds.hole.values, ds.attrs)}")
-        if "box" in ds.coords:
-            details.append(f"box: {ds.box.item()}")
-        details.append(variable)
-        title.append(" | ".join(details))
-        ax.set_title("\n".join(title))
+        if clean:
+            ax.set_axis_off()
+        else:
+            ax.set_xlabel("line" if rotated else "sample")
+            ax.set_ylabel("sample" if rotated else "line")
+            title = []
+            if "fname" in ds.coords:
+                title.append(f"source: {ds.fname.item()}")
+            details = []
+            if "hole" in ds.coords:
+                details.append(f"hole: {hole_display_name(ds.hole.values, ds.attrs)}")
+            if "box" in ds.coords:
+                details.append(f"box: {ds.box.item()}")
+            details.append(variable)
+            title.append(" | ".join(details))
+            ax.set_title("\n".join(title))
         return fig
 
 
@@ -395,6 +402,8 @@ class VizBox:
         ymin: float | None = None,
         ymax: float | None = None,
         original_orientation: bool = False,
+        clean: bool = False,
+        horizontal: bool = False,
     ) -> Figure:
         """Produces plot of spectral feature within single corebox.
 
@@ -418,6 +427,12 @@ class VizBox:
                                            None uses the limit determined by robust_scale.
             original_orientation (bool): Restore source orientation without resizing.
                                          Defaults to False.
+            clean (bool): Hide the colorbar, title, axis labels, ticks, and axis
+                frames without changing data, color limits, or orientation.
+                No colorbar space is reserved. Defaults to False.
+            horizontal (bool): Rotate portrait images 90 degrees counterclockwise
+                after restoring orientation, if requested. Landscape and square
+                images are unchanged. Defaults to False.
 
         Raises:
             ValueError: If both limits are supplied and ymax is not greater than ymin.
@@ -434,19 +449,15 @@ class VizBox:
             da = da.assign_coords(
                 line=np.arange(da.sizes["line"]), sample=np.arange(da.sizes["sample"])
             )
-        text = "source: " + str(da.fname.values) + " \n"
-        if "hole" in da.coords:
-            text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
-
-        text = text + "box: " + str(da.box.values) + " | "
-        text = text + "feature: " + str(da.feature.values) + " | "
-        text = text + "feature " + str(da.metric.values)
-
-        if str(da.metric.values) == "position":
-            cbar_label = "Feature position (nm)"
-        else:
-            cbar_label = "Feature strength"
-
+        if horizontal and da.sizes["line"] > da.sizes["sample"]:
+            da = (
+                da.isel(sample=slice(None, None, -1))
+                .transpose("sample", "line")
+                .rename({"sample": "line", "line": "sample"})
+            )
+            da = da.assign_coords(
+                line=np.arange(da.sizes["line"]), sample=np.arange(da.sizes["sample"])
+            )
         height, aspect_ratio = da.viz._get_image_dimensions(
             height=height, rows_per_inch=rows_per_inch, aspect_ratio=aspect_ratio
         )
@@ -459,6 +470,8 @@ class VizBox:
                 vmin=ymin,
                 vmax=ymax,
                 yincrease=yincrease,
+                add_colorbar=not clean,
+                add_labels=not clean,
             )
         else:
             vmin = float(da.min()) if ymin is None else ymin
@@ -470,12 +483,27 @@ class VizBox:
                 vmin=vmin,
                 vmax=vmax,
                 yincrease=yincrease,
+                add_colorbar=not clean,
+                add_labels=not clean,
             )
         ax = img.axes
-        cbar = img.colorbar
-        assert isinstance(ax, Axes) and cbar is not None
-        cbar.set_label(cbar_label)
-        ax.set_title(text)
+        assert isinstance(ax, Axes)
+        if clean:
+            ax.set_axis_off()
+        else:
+            cbar = img.colorbar
+            assert cbar is not None
+            if str(da.metric.values) == "position":
+                cbar.set_label("Feature position (nm)")
+            else:
+                cbar.set_label("Feature strength")
+            text = "source: " + str(da.fname.values) + " \n"
+            if "hole" in da.coords:
+                text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
+            text = text + "box: " + str(da.box.values) + " | "
+            text = text + "feature: " + str(da.feature.values) + " | "
+            text = text + "feature " + str(da.metric.values)
+            ax.set_title(text)
 
         fig = cast(Figure, ax.figure)
         plt.close(fig)
@@ -490,6 +518,7 @@ class VizBox:
         rows_per_inch: int | None = None,
         yincrease: bool = False,
         original_orientation: bool = False,
+        clean: bool = False,
     ) -> Figure:
         """Extracts bands that correspond to RGB wavelengths and produces RGB image.
 
@@ -506,6 +535,9 @@ class VizBox:
                                         Defaults to False (top left).
             original_orientation (bool): Restore source orientation without resizing.
                                          Defaults to False.
+            clean (bool): Hide the title, axis labels, ticks, and axis frames.
+                Leaves RGB values, sizing, and orientation unchanged.
+                Defaults to False.
 
         Raises:
             ValueError: If DataArray doesn't contain wavelengths for RGB.
@@ -541,13 +573,14 @@ class VizBox:
         if yincrease is False:
             plt.gca().invert_yaxis()
 
-        text = "source: " + str(da.fname.values) + " \n"
-        if "hole" in da.coords:
-            text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
-
-        text = text + "box: " + str(da.box.values)
-
-        ax.set_title(text)
+        if clean:
+            ax.set_axis_off()
+        else:
+            text = "source: " + str(da.fname.values) + " \n"
+            if "hole" in da.coords:
+                text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
+            text = text + "box: " + str(da.box.values)
+            ax.set_title(text)
 
         plt.close(fig)
 
