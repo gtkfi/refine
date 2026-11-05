@@ -1,6 +1,6 @@
 from itertools import chain
 from pathlib import Path
-from typing import Iterable, Tuple, cast
+from typing import Iterable, Literal, Tuple, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -213,13 +213,16 @@ class Feature:
         feature_wl_range: tuple[float, float],
         feature_type: str,
         min_strength: float = -1.0,
+        non_detection: Literal["nan", "zero"] = "nan",
     ) -> xr.DataArray:
         upper = feature_type != "peak"
         fitted = (
             self._obj.sel(wl=slice(*cr_wl_range))
             .spectral.remove_continuum(upper=upper)
             .sel(wl=slice(*feature_wl_range))
-            .spectral.fit_quadratic(min_strength=min_strength, peak=not upper)
+            .spectral.fit_quadratic(
+                min_strength=min_strength, peak=not upper, non_detection=non_detection
+            )
         )
         return xr.concat(
             [fitted["feature_strength"], fitted["feature_position"]],
@@ -228,7 +231,7 @@ class Feature:
         ).assign_coords(
             feature_type="trough" if upper else "peak",
             strength_definition="relative_depth" if upper else "reflectance_height",
-        )
+        ).assign_attrs(non_detection=non_detection)
 
     def _assemble_features(
         self,
@@ -265,6 +268,7 @@ class Feature:
         feature_type: str = "trough",
         association: str | list[str] | None = None,
         min_strength: float = -1.0,
+        non_detection: Literal["nan", "zero"] = "nan",
     ) -> xr.Dataset:
         """Compute one user-defined spectral feature.
 
@@ -285,8 +289,11 @@ class Feature:
                 are user-supplied metadata, not inferred identifications.
             min_strength: Minimum relative depth for troughs or reflectance
                 height for peaks. Negative values disable filtering (default -1).
-                Fits below the threshold and invalid fits have NaN strength
-                and position; the input mask is preserved unchanged.
+                Fits below the threshold follow non_detection.
+            non_detection: Strength for rejected fits: "nan" (default)
+                or "zero". Includes edge extrema, flat spectra, failed
+                fits, and below-threshold features. Position remains NaN.
+                Masked pixels always have NaN strength and position.
 
         Returns:
             Dataset matching compute_features, with a length-one feature axis,
@@ -297,6 +304,8 @@ class Feature:
             ValueError: Invalid ranges, insufficient wavelength samples, an
                 unsupported feature type, or non-finite numerical parameters.
         """
+        if non_detection not in ("nan", "zero"):
+            raise ValueError('non_detection must be "nan" or "zero"')
         if feature_type not in ("trough", "peak"):
             raise ValueError('feature_type must be "trough" or "peak"')
 
@@ -349,12 +358,12 @@ class Feature:
         )
         labels = [label.strip() for label in labels]
         computed = self._compute_feature_array(
-            cr_wl_range, feature_wl_range, feature_type, min_strength
+            cr_wl_range, feature_wl_range, feature_type, min_strength, non_detection
         )
         return self._assemble_features([computed], [feature_id], [labels])
 
     def _compute_features_from_df(
-        self, features: pd.DataFrame
+        self, features: pd.DataFrame, non_detection: Literal["nan", "zero"] = "nan"
     ) -> tuple[list[xr.DataArray], list[int], list[str]]:
         """Computes features based on the input dataframe containing feature info.
 
@@ -385,6 +394,7 @@ class Feature:
                     cast(tuple[float, float], (feature.cr_start_nm, feature.cr_end_nm)),
                     cast(tuple[float, float], (feature_start, feature_end)),
                     str(feature.absorption_type).lower(),
+                    non_detection=non_detection,
                 )
 
                 computed_features.append(da)
@@ -398,6 +408,7 @@ class Feature:
         feature_csv: str | Path | None = None,
         select_by_id: int | list[int] | None = None,
         select_by_association: str | list[str] | None = None,
+        non_detection: Literal["nan", "zero"] = "nan",
     ) -> xr.Dataset:
         """Computes features based on input csv and selection.
 
@@ -419,10 +430,16 @@ class Feature:
             feature_csv (str | Path, optional): Path to file containing feature info. Defaults to reference_features_path.
             select_by_id (int | list[int] | None, optional): Selected feature id(s). Defaults to None.
             select_by_association (str | list[str] | None, optional): Selected feature association(s). Defaults to None.
+            non_detection: Strength for rejected fits: "nan" (default)
+                or "zero". Includes edge extrema, flat spectra, and failed
+                fits. Position remains NaN. Masked pixels always have NaN
+                strength and position.
 
         Returns:
             xr.Dataset: Dataset containing computed features as DataArrays and their associations as coordinates.
         """
+        if non_detection not in ("nan", "zero"):
+            raise ValueError('non_detection must be "nan" or "zero"')
         if feature_csv is None:
             feature_csv = reference_features_path
 
@@ -433,7 +450,7 @@ class Feature:
         )
 
         computed_features, feature_ids, associations = self._compute_features_from_df(
-            selected_features
+            selected_features, non_detection=non_detection
         )
 
         splitted = [d.split(",") for d in associations]

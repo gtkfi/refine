@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import xarray as xr
@@ -447,6 +447,7 @@ def quadratic_fit_chunk(
     has_mask: bool,
     min_strength: float,
     is_peak: bool = False,
+    non_detection_zero: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Refine absorption minima or reflection maxima in a chunk of spectra.
 
@@ -479,6 +480,10 @@ def quadratic_fit_chunk(
             If True, fit maxima of lower-hull-subtracted reflectance and return
             their heights. Otherwise, fit minima of upper-hull-divided reflectance
             and return their depths relative to one.
+        non_detection_zero (bool, default False):
+            Return zero strength for rejected fits, including edge
+            extrema and below-threshold fits. Their positions remain NaN.
+            Masked pixels always have NaN strength and position.
 
     Returns:
         tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -489,7 +494,8 @@ def quadratic_fit_chunk(
             - ``chunk_depth`` is a 3D array with the same shape containing
                             the corresponding absorption depth or peak height.
 
-            Invalid or rejected pixels are filled with NaN values.
+            Invalid pixels are filled with NaN values. Non-detection strength
+            follows non_detection_zero; its position is always NaN.
 
     Notes:
         - Each pixel spectrum is processed independently; there is no
@@ -498,9 +504,8 @@ def quadratic_fit_chunk(
           the local minimum.
                 - Peak spectra are negated before fitting so the same minimum solver
                     and curvature checks apply. Peak height is the negated vertex value.
-        - Pixels for which a valid quadratic fit cannot be obtained, or
-          which fail the strength threshold, are assigned NaN position and
-          strength.
+                - Failed fits and below-threshold fits follow the chosen
+                    non-detection policy.
     """
 
     n_box, n_line, n_sample, n_wl = chunk_cr_spectra.shape
@@ -530,12 +535,12 @@ def quadratic_fit_chunk(
 
         if not ok:
             chunk_position[box, line, sample] = np.nan
-            chunk_depth[box, line, sample] = np.nan
+            chunk_depth[box, line, sample] = 0.0 if non_detection_zero else np.nan
             continue
 
         if min_strength >= 0.0 and depth < min_strength:
             chunk_position[box, line, sample] = np.nan
-            chunk_depth[box, line, sample] = np.nan
+            chunk_depth[box, line, sample] = 0.0 if non_detection_zero else np.nan
             continue
 
         chunk_position[box, line, sample] = x_v
@@ -634,7 +639,10 @@ class Spectral:
         )
 
     def fit_quadratic(
-        self, min_strength: float = -1.0, peak: bool | None = None
+        self,
+        min_strength: float = -1.0,
+        peak: bool | None = None,
+        non_detection: Literal["nan", "zero"] = "nan",
     ) -> xr.Dataset:
         """Refine absorption troughs or reflection peaks using quadratic fitting.
 
@@ -659,6 +667,10 @@ class Spectral:
                 If None, infer from ``continuum_removed`` metadata, defaulting
                 to troughs when metadata is absent. Use True for raw peak spectra
                 or externally supplied lower-hull-subtracted spectra.
+            non_detection: Strength for rejected fits: "nan" (default)
+                or "zero". Includes edge extrema, flat spectra, failed
+                fits, and below-threshold features. Position remains NaN.
+                Masked pixels always have NaN strength and position.
 
         Returns:
             xr.Dataset:
@@ -674,13 +686,14 @@ class Spectral:
         Notes:
             - Quadratic fitting is performed using three points around each
             identified extremum in the continuum-removed spectrum.
-            - Pixels for which a valid quadratic fit cannot be obtained, or
-            which fail the strength threshold, are assigned NaN position and
-            strength. Masked pixels also have NaN position and strength.
+            - Rejected-fit strength follows non_detection. Masked
+            pixels always have NaN position and strength.
             - The output preserves the input dataset's coordinates and
             attributes.
         """
         ds = self._obj
+        if non_detection not in ("nan", "zero"):
+            raise ValueError('non_detection must be "nan" or "zero"')
 
         if peak is None:
             peak = (
@@ -712,10 +725,12 @@ class Spectral:
             has_mask,
             min_strength,
             peak,
+            non_detection == "zero",
             input_core_dims=[
                 ["wl"],
                 [],
                 ["wl"],
+                [],
                 [],
                 [],
                 [],
@@ -736,6 +751,7 @@ class Spectral:
         depth.attrs["strength_definition"] = (
             "reflectance_height" if peak else "relative_depth"
         )
+        depth.attrs["non_detection"] = non_detection
         position.attrs["long_name"] = "Spectral feature position"
         if "units" in ds.wl.attrs:
             position.attrs["units"] = ds.wl.attrs["units"]
