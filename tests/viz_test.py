@@ -8,6 +8,102 @@ from refine.holes import hole_display_name
 
 
 @pytest.fixture
+def histogram_feature():
+    return xr.DataArray(
+        [[1, 2, 3, 4, 5, np.nan, np.inf], [2, 4, 6, np.nan, 10, 100, 100]],
+        dims=("metric", "sample"),
+        coords={"metric": ["position", "strength"], "feature": 11215},
+    )
+
+
+def test_feature_hist_counts_colors_and_markers(histogram_feature):
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import Normalize
+
+    before = histogram_feature.copy(deep=True)
+    figure = histogram_feature.viz.feature_hist(
+        bins=[1, 3, 5, 7],
+        band_positions=[0, 2, 4, 6, 8, np.nan],
+        xlim=(1, 7),
+        vmin=0,
+        vmax=10,
+        figsize=(6, 3),
+    )
+    axes = figure.axes[0]
+    np.testing.assert_allclose([bar.get_height() for bar in axes.patches], [2, 2, 1])
+    np.testing.assert_allclose(
+        [bar.get_facecolor() for bar in axes.patches],
+        plt.get_cmap("viridis")(Normalize(0, 10)([3, 6, 10])),
+    )
+    assert [line.get_xdata()[0] for line in axes.lines] == [2, 4, 6]
+    assert axes.get_xlim() == (1, 7)
+    assert figure.axes[1].get_ylabel() == "Mean strength"
+    assert not plt.fignum_exists(figure.number)
+    figure.canvas.draw()
+    xr.testing.assert_identical(histogram_feature, before)
+
+
+def test_feature_hist_missing_strengths_and_empty_bins(histogram_feature):
+    from matplotlib.colors import to_rgba
+
+    figure = histogram_feature.viz.feature_hist(bins=[1, 2, 3, 4, 5, 6, 7])
+    bars = figure.axes[0].patches
+    np.testing.assert_allclose([bar.get_height() for bar in bars], [1, 1, 1, 1, 1, 0])
+    for index in (3, 5):
+        np.testing.assert_allclose(bars[index].get_facecolor(), to_rgba("lightgray"))
+
+
+@pytest.mark.parametrize("strength", [np.nan, np.inf, 5.0])
+def test_feature_hist_no_strength_or_constant_strength(histogram_feature, strength):
+    data = histogram_feature.copy(deep=True)
+    data.loc[{"metric": "strength"}] = strength
+    figure = data.viz.feature_hist(bins=3)
+    figure.canvas.draw()
+    assert len(figure.axes[0].patches) == 3
+
+
+def test_feature_hist_lazy_data_and_singleton_feature(histogram_feature):
+    eager = histogram_feature.viz.feature_hist(bins=3)
+    lazy = histogram_feature.expand_dims(feature=[11215]).chunk({"sample": 2})
+    actual = lazy.viz.feature_hist(bins=3)
+    for expected_bar, actual_bar in zip(
+        eager.axes[0].patches, actual.axes[0].patches, strict=True
+    ):
+        assert actual_bar.get_height() == expected_bar.get_height()
+        np.testing.assert_allclose(
+            actual_bar.get_facecolor(), expected_bar.get_facecolor()
+        )
+    assert lazy.chunks is not None
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"bins": 0},
+        {"bins": [1, 1, 3]},
+        {"bins": [1, np.inf]},
+        {"vmin": np.nan},
+        {"vmax": np.inf},
+        {"vmin": 10, "vmax": 0},
+        {"xlim": (3, 1)},
+        {"xlim": (1, np.inf)},
+    ],
+)
+def test_feature_hist_invalid_options(histogram_feature, kwargs):
+    with pytest.raises(ValueError):
+        histogram_feature.viz.feature_hist(**kwargs)
+
+
+def test_feature_hist_requires_metrics_and_one_feature(histogram_feature):
+    with pytest.raises(ValueError, match="metrics"):
+        histogram_feature.sel(metric="position").viz.feature_hist()
+    with pytest.raises(ValueError, match="single feature"):
+        histogram_feature.expand_dims(feature=[1, 2]).viz.feature_hist()
+    with pytest.raises(ValueError, match="No valid"):
+        histogram_feature.where(False).viz.feature_hist()
+
+
+@pytest.fixture
 def overlay_box():
     return xr.Dataset(
         {
@@ -93,7 +189,9 @@ def test_box_plots_restore_original_orientation(
             for reference_path, actual_path in zip(
                 reference_mesh.get_paths(), actual_mesh.get_paths(), strict=True
             ):
-                np.testing.assert_allclose(actual_path.vertices, reference_path.vertices)
+                np.testing.assert_allclose(
+                    actual_path.vertices, reference_path.vertices
+                )
     restored.canvas.draw()
     xr.testing.assert_identical(oriented, before)
 
@@ -119,7 +217,12 @@ def test_box_plots_clean_mode(overlay_box, plot, clean, yincrease):
             )
         variable = "mask" if plot == "overlay-mask" else "roi"
         return source.viz.box_overlay(
-            variable, height=2, yincrease=yincrease, fill=True, horizontal=True, **kwargs
+            variable,
+            height=2,
+            yincrease=yincrease,
+            fill=True,
+            horizontal=True,
+            **kwargs,
         )
 
     default = draw()
@@ -245,7 +348,9 @@ def test_box_overlay_horizontal_rotates_background_and_labels(
     xr.testing.assert_identical(box, original)
 
 
-def test_box_overlay_horizontal_preserves_landscape_and_uses_rotated_sizing(overlay_box):
+def test_box_overlay_horizontal_preserves_landscape_and_uses_rotated_sizing(
+    overlay_box,
+):
     normal = overlay_box.viz.box_overlay("mask", height=2)
     horizontal = overlay_box.viz.box_overlay("mask", horizontal=True, height=2)
     np.testing.assert_array_equal(
@@ -326,9 +431,7 @@ def test_box_overlay_empty_fill_is_transparent(overlay_box, variable):
     ],
 )
 def test_box_overlay_class_names_metadata(overlay_box, variable, class_names, expected):
-    overlay_box.attrs["roi_classes"] = {
-        "0": "Unclassified", "1": "core", "2": "box"
-    }
+    overlay_box.attrs["roi_classes"] = {"0": "Unclassified", "1": "core", "2": "box"}
     overlay_box[variable] = overlay_box.roi
     original = overlay_box.copy(deep=True)
     figure = overlay_box.viz.box_overlay(variable, class_names=class_names, height=2)
@@ -339,13 +442,15 @@ def test_box_overlay_class_names_metadata(overlay_box, variable, class_names, ex
 
 
 @pytest.mark.parametrize("metadata", [{}, {"1": "core"}, {1: "core"}])
-def test_box_overlay_class_names_missing_metadata_falls_back_to_ids(overlay_box, metadata):
+def test_box_overlay_class_names_missing_metadata_falls_back_to_ids(
+    overlay_box, metadata
+):
     if metadata:
         overlay_box.attrs["roi_classes"] = metadata
     figure = overlay_box.viz.box_overlay("roi", class_names=True, height=2)
-    assert [
-        text.get_text() for text in figure.axes[0].get_legend().get_texts()
-    ] == (["core", "2"] if metadata else ["1", "2"])
+    assert [text.get_text() for text in figure.axes[0].get_legend().get_texts()] == (
+        ["core", "2"] if metadata else ["1", "2"]
+    )
 
 
 @pytest.mark.parametrize("variable", ["mask", "roi"])
@@ -372,7 +477,9 @@ def test_box_overlay_mean_ignores_nonfinite_bands(overlay_box):
 
 
 @pytest.mark.parametrize("value", [np.nan, 0.5])
-def test_box_overlay_mean_handles_all_missing_or_constant_background(overlay_box, value):
+def test_box_overlay_mean_handles_all_missing_or_constant_background(
+    overlay_box, value
+):
     overlay_box.reflectance.values[:] = value
     figure = overlay_box.viz.box_overlay("mask", background="mean", height=2)
     assert np.all(np.isfinite(figure.axes[0].images[0].get_clim()))
@@ -517,7 +624,9 @@ def test_downhole_depth_unit_labels_without_converting_depth(kwargs, expected_la
     figure = data.viz.downhole(**kwargs)
 
     assert figure.axes[0].get_xlabel() == expected_label
-    np.testing.assert_array_equal(figure.axes[0].lines[0].get_xdata(), data.depth.values)
+    np.testing.assert_array_equal(
+        figure.axes[0].lines[0].get_xdata(), data.depth.values
+    )
 
 
 @pytest.mark.parametrize("metric", ["strength", "position", None])
@@ -609,7 +718,9 @@ def test_box_feature_color_limits(
         assert image.colorbar is None
     else:
         assert (image.colorbar.vmin, image.colorbar.vmax) == pytest.approx(expected)
-    np.testing.assert_array_equal(image.get_array().reshape(original.shape), original.values)
+    np.testing.assert_array_equal(
+        image.get_array().reshape(original.shape), original.values
+    )
     xr.testing.assert_identical(box_feature_data, original)
 
 
@@ -619,7 +730,9 @@ def test_box_feature_rejects_invalid_color_limits(
     box_feature_data: xr.DataArray, robust_scale: bool, ymin: float, ymax: float
 ) -> None:
     with pytest.raises(ValueError, match="ymax must be greater than ymin"):
-        box_feature_data.viz.box_feature(robust_scale=robust_scale, ymin=ymin, ymax=ymax)
+        box_feature_data.viz.box_feature(
+            robust_scale=robust_scale, ymin=ymin, ymax=ymax
+        )
 
 
 @pytest.mark.parametrize("shape", [(4, 2), (2, 4), (3, 3)])

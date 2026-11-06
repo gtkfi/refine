@@ -5,10 +5,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 from matplotlib.axes import Axes
-from matplotlib.colors import to_rgba
+from matplotlib.colors import Normalize, to_rgba
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from numpy.typing import ArrayLike
 
 from refine.accessors.downhole import compute_depth
 from refine.accessors.write import _prepare_feature_tiff
@@ -392,6 +393,130 @@ class VizBox:
 
         return height, aspect_ratio
 
+    def feature_hist(
+        self,
+        bins: int | ArrayLike = 50,
+        cmap: str = "viridis",
+        vmin: float | None = None,
+        vmax: float | None = None,
+        band_positions: ArrayLike | None = None,
+        xlim: tuple[float, float] | None = None,
+        figsize: tuple[float, float] = (7, 3.5),
+    ) -> Figure:
+        """Plot position counts colored by mean strength for one feature.
+
+        Select one feature, retaining both 'position' and 'strength' metrics.
+        All remaining dimensions are pooled, without applying an extra mask.
+        Missing or invalid positions are excluded. Missing or invalid strengths
+        are excluded from means, but not position counts. Bins without strength
+        values are light gray. Selected data are computed into memory once.
+
+        Args:
+            bins: Positive bin count or finite, strictly increasing bin edges.
+            cmap: Matplotlib colormap name.
+            vmin: Lower mean-strength color limit; None uses the minimum.
+            vmax: Upper mean-strength color limit; None uses the maximum.
+            band_positions: Optional wavelengths for dashed vertical markers.
+            xlim: Display limits only; does not change binning or statistics.
+            figsize: Figure width and height in inches.
+
+        Returns:
+            Closed Matplotlib Figure, consistent with the other viz methods.
+
+        Raises:
+            ValueError: For missing metrics, multiple features, no valid
+                positions, invalid bins, or invalid color or display limits.
+
+        Notes:
+            With no valid mean strengths, automatic color limits use (0, 1).
+            Equal color limits are expanded by 0.5 on either side.
+        """
+        da = self._obj
+        if "feature" in da.dims:
+            if da.sizes["feature"] != 1:
+                raise ValueError("Select a single feature before plotting.")
+            da = da.isel(feature=0, drop=True)
+        if "metric" not in da.dims or not {"position", "strength"}.issubset(
+            da.coords["metric"].values
+        ):
+            raise ValueError("Retain both 'position' and 'strength' metrics.")
+        for name, value in (("vmin", vmin), ("vmax", vmax)):
+            if value is not None and not np.isfinite(value):
+                raise ValueError(f"{name} must be finite.")
+        if xlim is not None and (not np.all(np.isfinite(xlim)) or xlim[1] <= xlim[0]):
+            raise ValueError("xlim must contain finite, increasing limits.")
+
+        data = da.sel(metric=["position", "strength"]).compute()
+        positions = data.sel(metric="position", drop=True).values.ravel()
+        strengths = data.sel(metric="strength", drop=True).values.ravel()
+        valid_positions = np.isfinite(positions)
+        if not valid_positions.any():
+            raise ValueError("No valid feature positions to plot.")
+        edges = np.histogram_bin_edges(positions[valid_positions], bins=bins)
+        if not np.all(np.isfinite(edges)) or not np.all(np.diff(edges) > 0):
+            raise ValueError("Bin edges must be finite and strictly increasing.")
+        counts, _ = np.histogram(positions[valid_positions], bins=edges)
+        valid_pairs = valid_positions & np.isfinite(strengths)
+        strength_counts, _ = np.histogram(positions[valid_pairs], bins=edges)
+        strength_sums, _ = np.histogram(
+            positions[valid_pairs], bins=edges, weights=strengths[valid_pairs]
+        )
+        means = np.divide(
+            strength_sums,
+            strength_counts,
+            out=np.full(counts.shape, np.nan),
+            where=strength_counts > 0,
+        )
+        valid_means = means[np.isfinite(means)]
+        lower = float(valid_means.min()) if valid_means.size else 0.0
+        upper = float(valid_means.max()) if valid_means.size else 1.0
+        lower = lower if vmin is None else vmin
+        upper = upper if vmax is None else vmax
+        if upper < lower:
+            raise ValueError("vmax must not be less than vmin.")
+        if upper == lower:
+            lower, upper = lower - 0.5, upper + 0.5
+        norm = Normalize(vmin=lower, vmax=upper)
+        colormap = plt.get_cmap(cmap)
+        colors = [
+            colormap(norm(mean)) if np.isfinite(mean) else to_rgba("lightgray")
+            for mean in means
+        ]
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.bar(
+            edges[:-1],
+            counts,
+            width=np.diff(edges),
+            align="edge",
+            color=colors,
+            edgecolor="white",
+            linewidth=0.5,
+        )
+        fig.colorbar(
+            plt.cm.ScalarMappable(norm=norm, cmap=colormap),
+            ax=ax,
+            label="Mean strength",
+        )
+        ax.set(xlabel="Feature position (nm)", ylabel="Pixel count")
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        limits = ax.get_xlim()
+        if band_positions is not None:
+            for wavelength in np.asarray(band_positions).ravel():
+                if np.isfinite(wavelength) and limits[0] <= wavelength <= limits[1]:
+                    ax.axvline(
+                        wavelength,
+                        color="gray",
+                        linestyle="--",
+                        linewidth=1.2,
+                        alpha=1,
+                    )
+        ax.set_xlim(limits)
+        ax.spines[["top", "right"]].set_visible(False)
+        fig.tight_layout()
+        plt.close(fig)
+        return fig
+
     def box_feature(
         self,
         height: float | None = None,
@@ -499,7 +624,12 @@ class VizBox:
                 cbar.set_label("Feature strength")
             text = "source: " + str(da.fname.values) + " \n"
             if "hole" in da.coords:
-                text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
+                text = (
+                    text
+                    + "hole: "
+                    + hole_display_name(da.hole.values, da.attrs)
+                    + " | "
+                )
             text = text + "box: " + str(da.box.values) + " | "
             text = text + "feature: " + str(da.feature.values) + " | "
             text = text + "feature " + str(da.metric.values)
@@ -578,7 +708,12 @@ class VizBox:
         else:
             text = "source: " + str(da.fname.values) + " \n"
             if "hole" in da.coords:
-                text = text + "hole: " + hole_display_name(da.hole.values, da.attrs) + " | "
+                text = (
+                    text
+                    + "hole: "
+                    + hole_display_name(da.hole.values, da.attrs)
+                    + " | "
+                )
             text = text + "box: " + str(da.box.values)
             ax.set_title(text)
 
