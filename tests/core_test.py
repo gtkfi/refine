@@ -10,6 +10,7 @@ from refine.accessors.core import (
     _compute_horizontal_distance,
     _detect_core_slot,
     _label_core_slot,
+    _separate_mask,
 )
 
 
@@ -178,6 +179,203 @@ def test_compute_depth_mask_real_raises_error_when_mask_has_too_few_core_pixels(
     mask = np.array([[True, False], [False, False]])
     with pytest.raises(ValueError):
         _compute_depth_mask_real(mask, 5, 10)
+
+
+@pytest.mark.parametrize("n_cores", [2, 3, 4, 5])
+@pytest.mark.parametrize("precomputed_width", [False, True])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_separate_mask_removes_all_bridges(n_cores, precomputed_width, chunked):
+    widths = [10, 20]
+    gaps = [3, 5]
+    masks = np.zeros((2, 10, n_cores * 20 + (n_cores + 1) * 5), dtype=bool)
+    for box, (width, gap) in enumerate(zip(widths, gaps, strict=True)):
+        for i in range(n_cores):
+            start = gap + i * (width + gap)
+            masks[box, 1:9, start:start + width] = True
+    expected = masks.copy()
+    for box, (width, gap) in enumerate(zip(widths, gaps, strict=True)):
+        end = n_cores * (width + gap)
+        masks[box, 4, gap:end] = True
+        if n_cores > 2:
+            masks[box, 5, gap + width + gap:end] = True
+    ds = xr.Dataset(
+        {
+            "mask": (("box", "line", "sample"), masks),
+            "other": ("box", [10, 20]),
+        },
+        coords={"box": ["a", "b"], "line": range(10), "sample": range(masks.shape[2])},
+        attrs={"correct_origin": True},
+    )
+    if precomputed_width:
+        ds["core_width_px"] = ("box", widths)
+    if chunked:
+        ds = ds.chunk({"box": 1})
+    original_coords = ds.coords.to_dataset().copy(deep=True)
+    original_other = ds.other.copy(deep=True)
+
+    result = ds.core.separate_mask()
+
+    assert result is ds
+    assert result.mask.chunks is not None
+    assert result.mask.dtype == np.bool_
+    np.testing.assert_array_equal(result.mask.compute().values, expected)
+    np.testing.assert_array_equal(result.core_width_px.values, widths)
+    xr.testing.assert_identical(result.coords.to_dataset(), original_coords)
+    xr.testing.assert_identical(result.other, original_other)
+    assert result.attrs == {"correct_origin": True}
+
+
+def test_separate_mask_estimates_gaps_only_between_adjacent_trusted_runs():
+    mask = np.zeros((5, 50), dtype=bool)
+    mask[0, 1:11] = mask[0, 14:24] = True
+    mask[1, 0:9] = mask[1, 12:23] = True
+    mask[2, 0:10] = mask[2, 15:25] = True
+    mask[3, 1:11] = mask[3, 12:14] = mask[3, 15:25] = True
+    mask[4, :23] = True
+    original = mask.copy()
+    expected = mask.copy()
+    expected[4, 10:13] = False
+
+    result = _separate_mask(mask, 10)
+
+    np.testing.assert_array_equal(result, expected)
+    np.testing.assert_array_equal(mask, original)
+
+
+@pytest.mark.parametrize("n_cores", [3, 4])
+@pytest.mark.parametrize("residual", [-1, 1])
+def test_separate_mask_keeps_small_length_residual_at_centre(n_cores, residual):
+    width, gap = 10, 3
+    length = n_cores * width + (n_cores - 1) * gap + residual
+    mask = np.zeros((2, length), dtype=bool)
+    mask[0, :10] = mask[0, 13:23] = True
+    mask[1, :] = True
+    expected = mask.copy()
+    expected[1, 10:13] = False
+    expected[1, length - 13:length - 10] = False
+    if n_cores == 4:
+        expected[1, 23:length - 23] = False
+
+    result = _separate_mask(mask, width)
+
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_separate_mask_leaves_unconnected_masks_unchanged(empty):
+    mask = np.zeros((5, 30), dtype=bool)
+    if not empty:
+        mask[:4, 1:11] = True
+        mask[4, 1:4] = mask[4, 5:11] = True
+    ds = xr.Dataset(
+        {"mask": (("box", "line", "sample"), mask[None])},
+        attrs={"correct_origin": True},
+    )
+
+    result = ds.core.separate_mask()
+
+    np.testing.assert_array_equal(result.mask.compute().values[0], mask)
+
+
+@pytest.mark.parametrize(
+    "case, message",
+    [
+        ("missing_gaps", "no gaps between trusted core runs"),
+        ("tied_gaps", "divider width has no unique mode"),
+    ],
+)
+def test_separate_mask_reports_ambiguous_geometry_on_compute(case, message):
+    mask = np.zeros((1, 3, 50), dtype=bool)
+    mask[0, 0, :10] = mask[0, 0, 13:23] = True
+    mask[0, 1, :36] = True
+    if case == "missing_gaps":
+        mask[0, 0, :] = False
+    else:
+        mask[0, 2, :10] = mask[0, 2, 15:25] = True
+    ds = xr.Dataset(
+        {
+            "mask": (("box", "line", "sample"), mask),
+            "core_width_px": ("box", [10]),
+        },
+        attrs={"correct_origin": True},
+    )
+
+    result = ds.core.separate_mask()
+
+    with pytest.raises(ValueError, match=message):
+        result.mask.compute()
+
+
+@pytest.mark.parametrize("width", [0, -1, 1.5, np.nan, np.inf])
+def test_separate_mask_rejects_invalid_width(width):
+    with pytest.raises(ValueError, match="core_width must be a positive integer"):
+        _separate_mask(np.ones((2, 20), dtype=bool), width)
+
+
+@pytest.mark.parametrize("run_length", [65, 118])
+def test_separate_mask_preserves_runs_too_short_for_two_cores_and_a_cut(run_length):
+    mask = np.zeros((1, 2, 150), dtype=bool)
+    mask[0, 0, 77:142] = True
+    mask[0, 1, :run_length] = True
+    ds = xr.Dataset(
+        {
+            "mask": (("box", "line", "sample"), mask),
+            "core_width_px": ("box", [59]),
+        },
+        attrs={"correct_origin": True},
+    )
+
+    result = ds.core.separate_mask()
+
+    np.testing.assert_array_equal(result.mask.compute().values, mask)
+
+
+@pytest.mark.parametrize("n_cores", [2, 3, 4, 5])
+@pytest.mark.parametrize("residual", [-8, 8])
+def test_separate_mask_greedily_splits_variable_width_runs(n_cores, residual):
+    width, gap = 59, 7
+    length = n_cores * width + (n_cores - 1) * gap + residual
+    mask = np.zeros((2, max(length, 125)), dtype=bool)
+    mask[0, :59] = mask[0, 66:125] = True
+    mask[1, :length] = True
+    expected = mask.copy()
+    if n_cores >= 3:
+        expected[1, 59:66] = False
+        expected[1, length - 66:length - 59] = False
+    if n_cores == 5:
+        expected[1, 125:132] = False
+        expected[1, length - 132:length - 125] = False
+    elif n_cores == 4 and residual > -gap:
+        expected[1, 125:length - 125] = False
+    elif n_cores == 2 and residual > -gap:
+        expected[1, 59:length - 59] = False
+
+    result = _separate_mask(mask, width)
+
+    np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("length", [131, 132, 133])
+def test_separate_mask_cuts_bridges_when_edge_predictions_meet(length):
+    mask = np.zeros((2, length), dtype=bool)
+    mask[0, :59] = mask[0, 66:125] = True
+    mask[1, :length] = True
+    expected = mask.copy()
+    expected[1, 59:length - 59] = False
+
+    result = _separate_mask(mask, 59)
+
+    np.testing.assert_array_equal(result, expected)
+
+
+def test_separate_mask_stops_before_removing_a_narrow_middle_core():
+    mask = np.zeros((2, 8), dtype=bool)
+    mask[0, 0] = mask[0, 4] = True
+    mask[1, :] = True
+
+    result = _separate_mask(mask, 1)
+
+    np.testing.assert_array_equal(result, mask)
 
 
 @pytest.fixture

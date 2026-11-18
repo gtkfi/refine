@@ -172,6 +172,74 @@ def _compute_core_width(mask: NDArray[np.bool_]) -> int:
     return int(core_width)
 
 
+def _separate_mask(
+    mask: NDArray[np.bool_], core_width: int
+) -> NDArray[np.bool_]:
+    """Split merged runs using the modal gap between normal-width core runs.
+
+    Trusted run widths allow a tolerance of 10% of core width, rounded down,
+    with a minimum of one pixel. Runs no longer than two core widths are left
+    intact. Longer runs are split greedily from both ends without requiring
+    an exact length fit. The middle remainder is preserved for odd estimated
+    counts, or split only if it can retain two full-width cores for even counts.
+    """
+    result = mask.copy()
+    if not mask.any():
+        return result
+    if (
+        not np.isfinite(core_width)
+        or core_width <= 0
+        or int(core_width) != core_width
+    ):
+        raise ValueError("core_width must be a positive integer for a nonempty mask")
+
+    width = int(core_width)
+    tolerance = max(1, width // 10)
+    gap_lengths: list[int] = []
+    connected_runs: list[tuple[int, int, int]] = []
+
+    for row_index, row in enumerate(mask):
+        boundaries = np.flatnonzero(np.diff(np.concatenate(([False], row, [False]))))
+        starts, ends = boundaries[::2], boundaries[1::2]
+        lengths = ends - starts
+        trusted = np.abs(lengths - width) <= tolerance
+        gap_lengths.extend(
+            (starts[1:] - ends[:-1])[trusted[:-1] & trusted[1:]].tolist()
+        )
+        oversized = lengths > 2 * width
+        connected_runs.extend(
+            (row_index, int(start), int(end))
+            for start, end in zip(starts[oversized], ends[oversized], strict=True)
+        )
+
+    if not connected_runs:
+        return result
+    if not gap_lengths:
+        raise ValueError(
+            "Cannot separate mask: no gaps between trusted core runs; "
+            "check core_width_px and the input mask"
+        )
+    gap_values, counts = np.unique(gap_lengths, return_counts=True)
+    modes = gap_values[counts == counts.max()]
+    if modes.size != 1:
+        raise ValueError("Cannot separate mask: divider width has no unique mode")
+    gap = int(modes[0])
+
+    for row_index, start, end in connected_runs:
+        length = end - start
+        n_cores = round((length + gap) / (width + gap))
+        while n_cores > 2 and end - start > 2 * (width + gap):
+            result[row_index, start + width:start + width + gap] = False
+            result[row_index, end - width - gap:end - width] = False
+            start += width + gap
+            end -= width + gap
+            n_cores -= 2
+        if n_cores == 2 and end - start > 2 * width:
+            result[row_index, start + width:end - width] = False
+
+    return result
+
+
 def _erode_mask(mask: NDArray[np.bool_], disk_size: int) -> NDArray[np.bool_]:
     """Performs morphological erosion for the mask.
 
@@ -548,23 +616,49 @@ class Core:
         return ds
 
     def separate_mask(self) -> xr.Dataset:
-        """Separates side by side core segments.
+        """Separate any number of connected, side-by-side core segments.
 
-        Cuts mask and separates two side by side core segments if they
-        are errorneusly connected by the mask.
+        Estimate divider width per box as the most common background-run
+        length between adjacent, approximately core-width foreground runs.
+        Split oversized runs inward from both edges using the core and divider
+        widths, preserving middle cores. Runs no longer than two core widths
+        are unchanged. Existing core_width_px values are reused when available.
+
+        This assumes roughly equal core widths and consistent divider spacing.
+        Trusted widths tolerate 10% of core width, rounded down, with a minimum
+        of one pixel. Core count is estimated from run length and the core
+        and divider widths. Merged runs need not fit the estimates exactly:
+        cuts proceed inward, with length differences retained in the middle
+        core or absorbed by the middle divider. The middle divider cut can
+        exceed the estimated divider width. Cutting stops when there is
+        insufficient room, so some connections may remain. Incorrect width
+        or count estimates can place cuts inside cores. Input must
+        retain some separate neighbouring cores to estimate divider width.
 
         Returns:
-            xr.Dataset: Dataset that contains updated masks.
+            xr.Dataset: Dataset containing updated Boolean masks.
+
+        Raises:
+            ValueError: A nonempty mask has an invalid core width, divider
+                width cannot be estimated unambiguously when splitting is
+                needed. With Dask, these errors are raised when the mask is
+                computed.
         """
         ds = self._obj
-
-        if "horizontal_distances" not in ds.data_vars:
-            ds = ds.core.compute_horizontal_distance()
 
         if "core_width_px" not in ds.data_vars:
             ds = ds.core.compute_core_width()
 
-        ds["mask"] = ds["mask"].where(ds.horizontal_distance <= ds.core_width_px, False)
+        ds["mask"] = xr.apply_ufunc(
+            _separate_mask,
+            ds.mask.chunk({"box": 1}),
+            ds.core_width_px,
+            input_core_dims=[["line", "sample"], []],
+            output_core_dims=[["line", "sample"]],
+            vectorize=True,
+            dask="parallelized",
+            output_dtypes=[np.bool_],
+        )
 
         return ds
 
