@@ -25,3 +25,7 @@ Or with pip in a virtual environment:
 ```bash
 python -m pip install .
 ```
+
+## Funding
+
+REFINE was developed as part of the GoldenRAM project ("EO Platform Supporting Critical Raw Materials Industry"), funded by the European Union under grant agreement no 101138153. Views and opinions expressed are however those of the author(s) only and do not necessarily reflect those of the European Union or HaDEA. Neither the European Union nor the granting authority can be held responsible for them.
