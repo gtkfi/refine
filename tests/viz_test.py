@@ -608,7 +608,10 @@ def test_downhole_plot_title_uses_hole_alias():
     "kwargs, expected_label",
     [({}, "Depth (m)"), ({"depth_unit": "ft"}, "Depth (ft)")],
 )
-def test_downhole_depth_unit_labels_without_converting_depth(kwargs, expected_label):
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_downhole_depth_unit_labels_without_converting_depth(
+    kwargs, expected_label, orientation
+):
     data = xr.DataArray(
         np.array([1.0, 2.0, 3.0]),
         dims=("pix",),
@@ -621,12 +624,272 @@ def test_downhole_depth_unit_labels_without_converting_depth(kwargs, expected_la
         name="spectral_features",
     )
 
-    figure = data.viz.downhole(**kwargs)
+    figure = data.viz.downhole(orientation=orientation, **kwargs)
 
-    assert figure.axes[0].get_xlabel() == expected_label
+    axes = figure.axes[0]
+    vertical = orientation == "vertical"
+    assert (axes.get_ylabel() if vertical else axes.get_xlabel()) == expected_label
     np.testing.assert_array_equal(
-        figure.axes[0].lines[0].get_xdata(), data.depth.values
+        axes.lines[0].get_ydata() if vertical else axes.lines[0].get_xdata(),
+        data.depth.values,
     )
+
+
+@pytest.fixture
+def downhole_trace():
+    return xr.DataArray(
+        [-2.0, -1.0, np.nan, 2.0, 3.0],
+        dims=("pix",),
+        coords={
+            "pix": np.arange(5),
+            "hole": ("pix", [1] * 5),
+            "box": ("pix", [1, 1, 2, 2, 3]),
+            "depth": ("pix", [10.0, 11.0, 12.0, 13.0, 14.0]),
+        },
+        attrs={"fname": {1: "one.hdr", 2: "two.hdr", 3: "three.hdr"}},
+        name="spectral_features",
+    )
+
+
+def test_downhole_defaults_to_vertical_without_fill(downhole_trace):
+    axes = downhole_trace.viz.downhole().axes[0]
+    np.testing.assert_array_equal(axes.lines[0].get_xdata(), downhole_trace.values)
+    np.testing.assert_array_equal(axes.lines[0].get_ydata(), downhole_trace.depth)
+    assert axes.get_xlabel() == downhole_trace.name
+    assert axes.get_ylabel() == "Depth (m)"
+    assert axes.yaxis_inverted()
+    assert not axes.collections
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+@pytest.mark.parametrize("value_label", [None, "Feature position (nm)", ""])
+def test_downhole_value_axis_label(downhole_trace, orientation, value_label):
+    original = downhole_trace.copy(deep=True)
+    axes = downhole_trace.viz.downhole(
+        orientation=orientation, value_label=value_label, window=2
+    ).axes[0]
+    vertical = orientation == "vertical"
+    expected = downhole_trace.name if value_label is None else value_label
+    assert (axes.get_xlabel() if vertical else axes.get_ylabel()) == expected
+    assert (axes.get_ylabel() if vertical else axes.get_xlabel()) == "Depth (m)"
+    xr.testing.assert_identical(downhole_trace, original)
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+@pytest.mark.parametrize("real_depths", [True, False])
+def test_downhole_layout_and_annotations(downhole_trace, orientation, real_depths):
+    original = downhole_trace.copy(deep=True)
+    figure = downhole_trace.viz.downhole(
+        orientation=orientation,
+        real_depths=real_depths,
+        print_fnames=True,
+        figsize=(7, 12),
+    )
+    axes = figure.axes[0]
+    vertical = orientation == "vertical"
+    np.testing.assert_array_equal(
+        axes.lines[0].get_xdata() if vertical else axes.lines[0].get_ydata(),
+        downhole_trace.values,
+    )
+    np.testing.assert_array_equal(
+        axes.lines[0].get_ydata() if vertical else axes.lines[0].get_xdata(),
+        downhole_trace.depth if real_depths else np.arange(5),
+    )
+    assert axes.yaxis_inverted() == vertical
+    assert not axes.xaxis_inverted()
+    assert (axes.get_xlabel() if vertical else axes.get_ylabel()) == original.name
+    if not real_depths:
+        assert (axes.get_ylabel() if vertical else axes.get_xlabel()) == "Corebox"
+        np.testing.assert_array_equal(
+            axes.get_yticks() if vertical else axes.get_xticks(), [0, 2, 4]
+        )
+        labels = axes.get_yticklabels() if vertical else axes.get_xticklabels()
+        assert [label.get_text() for label in labels] == ["1", "2", "3"]
+    assert axes.texts[0].get_text() == "files:\none.hdr\ntwo.hdr\nthree.hdr"
+    np.testing.assert_allclose(figure.get_size_inches(), [7, 12])
+    figure.canvas.draw()
+    xr.testing.assert_identical(downhole_trace, original)
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+@pytest.mark.parametrize("fill_alpha", [0.0, 0.4, 1.0])
+def test_downhole_fill_geometry_color_and_gaps(downhole_trace, orientation, fill_alpha):
+    from matplotlib.colors import to_rgba
+
+    original = downhole_trace.copy(deep=True)
+    axes = downhole_trace.viz.downhole(
+        orientation=orientation, fill=True, fill_alpha=fill_alpha
+    ).axes[0]
+    line = axes.lines[0]
+    area = axes.collections[0]
+    baseline = axes.get_xlim()[0] if orientation == "vertical" else axes.get_ylim()[0]
+    np.testing.assert_allclose(
+        area.get_facecolor()[0], to_rgba(line.get_color(), alpha=fill_alpha)
+    )
+    assert line.get_alpha() in (None, 1.0)
+    paths = area.get_paths()
+    assert len(paths) == 2
+    for path, depths, values in zip(
+        paths, ([10, 11], [13, 14]), ([-2, -1], [2, 3]), strict=True
+    ):
+        vertices = path.vertices
+        if orientation == "vertical":
+            vertices = vertices[:, ::-1]
+        assert set(vertices[:, 0]) == set(depths)
+        for depth, value in zip(depths, values, strict=True):
+            assert np.any(np.all(vertices == [depth, baseline], axis=1))
+            assert np.any(np.all(vertices == [depth, value], axis=1))
+    xr.testing.assert_identical(downhole_trace, original)
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+@pytest.mark.parametrize("real_depths, expected_gap", [(True, -0.25), (False, 0.5)])
+def test_downhole_interpolates_trace_and_fill(
+    downhole_trace, orientation, real_depths, expected_gap
+):
+    data = downhole_trace.assign_coords(depth=("pix", [10, 11, 12, 15, 20]))
+    original = data.copy(deep=True)
+    axes = data.viz.downhole(
+        orientation=orientation,
+        real_depths=real_depths,
+        interpolate_gaps=True,
+        fill=True,
+    ).axes[0]
+    vertical = orientation == "vertical"
+    expected = [-2, -1, expected_gap, 2, 3]
+    np.testing.assert_allclose(
+        axes.lines[0].get_xdata() if vertical else axes.lines[0].get_ydata(),
+        expected,
+    )
+    depths = original.depth.values if real_depths else np.arange(5)
+    np.testing.assert_array_equal(
+        axes.lines[0].get_ydata() if vertical else axes.lines[0].get_xdata(), depths
+    )
+    paths = axes.collections[0].get_paths()
+    assert len(paths) == 1
+    vertices = paths[0].vertices[:, ::-1] if vertical else paths[0].vertices
+    for depth, value in zip(depths, expected, strict=True):
+        assert np.any(np.all(vertices == [depth, value], axis=1))
+    xr.testing.assert_identical(data, original)
+
+
+def test_downhole_interpolates_after_smoothing(downhole_trace):
+    data = downhole_trace.copy(data=np.array([0, np.nan, np.nan, np.nan, 10]))
+    original = data.copy(deep=True)
+    axes = data.viz.downhole(window=3, interpolate_gaps=True).axes[0]
+    np.testing.assert_allclose(axes.lines[0].get_xdata(), [0, 0, 5, 10, 10])
+    xr.testing.assert_identical(data, original)
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        ([np.nan, 0, np.nan, 10, np.nan], [np.nan, 0, 5, 10, np.nan]),
+        ([np.nan] * 5, [np.nan] * 5),
+        ([np.nan, np.nan, 5, np.nan, np.nan], [np.nan, np.nan, 5, np.nan, np.nan]),
+    ],
+)
+def test_downhole_interpolation_does_not_extrapolate(downhole_trace, values, expected):
+    data = downhole_trace.copy(data=np.array(values))
+    axes = data.viz.downhole(interpolate_gaps=True).axes[0]
+    np.testing.assert_allclose(axes.lines[0].get_xdata(), expected)
+
+
+@pytest.mark.parametrize(
+    "depths, values, expected",
+    [
+        ([10, 11, 11, 13, 14], [-2, -1, np.nan, 2, 3], [-2, -1, -1, 2, 3]),
+        ([10, 11, 11, 13, 15], [0, 2, 4, np.nan, 8], [0, 2, 4, 6, 8]),
+        ([10, 11, 11, 13, 15], [0, np.nan, np.nan, 6, 8], [0, 2, 2, 6, 8]),
+        ([10, 11, 11, 11, 14], [0, 2, np.nan, 6, 8], [0, 2, 4, 6, 8]),
+        ([11] * 5, [np.nan, 2, np.nan, 6, np.nan], [np.nan, 2, 4, 6, np.nan]),
+    ],
+)
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_downhole_interpolation_allows_repeated_depths(
+    downhole_trace, depths, values, expected, orientation
+):
+    data = downhole_trace.copy(data=np.array(values, dtype=float)).assign_coords(
+        depth=("pix", depths)
+    )
+    original = data.copy(deep=True)
+    axes = data.viz.downhole(
+        interpolate_gaps=True, orientation=orientation, fill=True
+    ).axes[0]
+    vertical = orientation == "vertical"
+    np.testing.assert_allclose(
+        axes.lines[0].get_xdata() if vertical else axes.lines[0].get_ydata(),
+        expected,
+    )
+    np.testing.assert_array_equal(
+        axes.lines[0].get_ydata() if vertical else axes.lines[0].get_xdata(), depths
+    )
+    assert len(axes.collections[0].get_paths()) == 1
+    xr.testing.assert_identical(data, original)
+
+
+@pytest.mark.parametrize(
+    "depths",
+    [
+        [14, 13, 12, 11, 10],
+        np.array([14, 13, 12, 11, 10], dtype=np.uint64),
+        [10, 11, np.nan, 13, 14],
+        [10, 11, 12, 13, np.inf],
+    ],
+)
+def test_downhole_interpolation_rejects_invalid_depths(downhole_trace, depths):
+    data = downhole_trace.assign_coords(depth=("pix", depths))
+    with pytest.raises(ValueError, match="finite, non-decreasing depths"):
+        data.viz.downhole(interpolate_gaps=True)
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+@pytest.mark.parametrize("window", [None, 2])
+def test_downhole_fill_preserves_trace_axis_limits(downhole_trace, orientation, window):
+    data = downhole_trace + 11215
+    unfilled = data.viz.downhole(orientation=orientation, window=window).axes[0]
+    filled = data.viz.downhole(orientation=orientation, window=window, fill=True).axes[
+        0
+    ]
+    np.testing.assert_allclose(filled.get_xlim(), unfilled.get_xlim())
+    np.testing.assert_allclose(filled.get_ylim(), unfilled.get_ylim())
+    value_limits = filled.get_xlim() if orientation == "vertical" else filled.get_ylim()
+    assert 11000 < value_limits[0] < value_limits[1] < 11300
+    vertices = filled.collections[0].get_paths()[0].vertices
+    value_index = 0 if orientation == "vertical" else 1
+    assert vertices[:, value_index].min() == pytest.approx(value_limits[0])
+    filled.figure.canvas.draw()
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_downhole_fill_follows_smoothed_trace(downhole_trace, orientation):
+    data = downhole_trace.copy(data=np.array([1.0, 3.0, 5.0, 7.0, 9.0]))
+    axes = data.viz.downhole(orientation=orientation, fill=True, window=2).axes[0]
+    expected = [1, 2, 4, 6, 8]
+    line = axes.lines[0]
+    np.testing.assert_allclose(
+        line.get_xdata() if orientation == "vertical" else line.get_ydata(), expected
+    )
+    vertices = axes.collections[0].get_paths()[0].vertices
+    if orientation == "vertical":
+        vertices = vertices[:, ::-1]
+    for depth, value in zip(data.depth.values, expected, strict=True):
+        assert np.any(np.all(vertices == [depth, value], axis=1))
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"orientation": "diagonal"}, "orientation"),
+        ({"fill_alpha": -0.1}, "fill_alpha"),
+        ({"fill_alpha": 1.1}, "fill_alpha"),
+        ({"fill_alpha": np.nan}, "fill_alpha"),
+        ({"fill_alpha": np.inf}, "fill_alpha"),
+    ],
+)
+def test_downhole_rejects_invalid_plot_options(downhole_trace, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        downhole_trace.viz.downhole(**kwargs)
 
 
 @pytest.mark.parametrize("metric", ["strength", "position", None])

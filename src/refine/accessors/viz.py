@@ -728,14 +728,19 @@ class VizBox:
         depth_unit: str = "m",
         print_fnames: bool = False,
         figsize: tuple = (12, 7),
+        orientation: Literal["vertical", "horizontal"] = "vertical",
+        fill: bool = False,
+        fill_alpha: float = 0.25,
+        value_label: str | None = None,
+        interpolate_gaps: bool = False,
     ) -> Figure:
-        """Produces downhole plot form the DataArray.
+        """Produces a downhole plot from the DataArray.
 
         Produces downhole plot from the single drill hole, i.e. input DataArray needs to have
         data only from one drill hole. Smoothing can be applied by using rolling mean, in which
-        window size is controlled with window argument. Real depth values can be plotted into
-        x-axis if available. If real depths are not available corebox id is used as label in x-axis
-        and corebox id locations indicate beginning of each corebox within downholeplot.
+        window size is controlled with window argument. Depth increases downward on the y-axis
+        by default. Horizontal orientation places depth on the x-axis. Set real_depths=False
+        to use pixel positions with corebox ids marking the beginning of each corebox.
 
         Args:
             window (int | None, optional): Size of window used in rolling mean. Defaults to None.
@@ -743,17 +748,42 @@ class VizBox:
             depth_unit (str, optional): Unit of real depth values. Defaults to "m".
             print_fnames (bool, optional): If True, prints associated filenames below plot. Defaults to False.
             figsize (tuple, optional): Size of the plot. Defaults to (12, 7).
+            orientation: Depth-axis orientation. Defaults to "vertical".
+                Use "horizontal" for the previous plotting layout.
+            fill: Fill from the lower value-axis limit to the trace using the
+                trace color, preserving the unfilled plot's axis range.
+                Follows smoothing when window is provided. Defaults to False.
+            fill_alpha: Fill opacity from 0 (transparent) to 1 (opaque).
+                Does not affect trace opacity. Defaults to 0.25.
+            value_label: Override the value-axis label (x for vertical plots,
+                y for horizontal plots). None uses the DataArray name;
+                an empty string hides the label. Defaults to None.
+            interpolate_gaps: Linearly interpolate internal NaN gaps after
+                smoothing, for both the trace and fill. Uses real depths when
+                real_depths=True, otherwise pixel positions. Depths must be
+                finite and non-decreasing; repeated box boundaries are allowed.
+                Gaps bounded by equal depths use pixel order. Does not
+                extrapolate or modify the input data. Defaults to False.
+
+        Raises:
+            ValueError: If orientation or fill_alpha is invalid, required
+                downhole data or depth information is unavailable, or
+                interpolation depths are not finite and non-decreasing.
 
         Returns:
             Figure: Downhole plot of the single drill hole.
         """
+        if orientation not in ("vertical", "horizontal"):
+            raise ValueError("orientation must be 'vertical' or 'horizontal'.")
+        if not np.isfinite(fill_alpha) or not 0 <= fill_alpha <= 1:
+            raise ValueError("fill_alpha must be finite and between 0 and 1.")
         self._check_downhole()
         da = self._obj
 
-        xcoord: np.ndarray = np.arange(da.size)
+        depth_coord: np.ndarray = np.arange(da.size)
 
         if real_depths:
-            xcoord = compute_depth(da)
+            depth_coord = compute_depth(da)
 
         title = "Hole: " + hole_display_name(da.hole.values[0], da.attrs) + "\n"
         metric = da.coords.get("metric")
@@ -769,26 +799,72 @@ class VizBox:
             da = da.rolling(pix=window, min_periods=1, center=True).mean()
             title = title + "rolling mean with window of " + str(window) + " pixels"
 
+        values = da.values
+        if interpolate_gaps:
+            if not np.all(np.isfinite(depth_coord)) or np.any(
+                depth_coord[1:] < depth_coord[:-1]
+            ):
+                raise ValueError(
+                    "interpolate_gaps requires finite, non-decreasing depths."
+                )
+            valid_indices = np.flatnonzero(~np.isnan(values))
+            gaps = np.flatnonzero(np.diff(valid_indices) > 1)
+            if gaps.size:
+                values = values.copy()
+                for gap in gaps:
+                    left, right = valid_indices[gap : gap + 2]
+                    positions = depth_coord[left : right + 1]
+                    if positions[0] == positions[-1]:
+                        positions = np.arange(right - left + 1)
+                    values[left + 1 : right] = np.interp(
+                        positions[1:-1], positions[[0, -1]], values[[left, right]]
+                    )
+
         boxes = np.concatenate(([0], da.box.values))
-        xtick_positions = np.nonzero(np.diff(boxes))[0]
-        xtick_labels = da.box.values[xtick_positions]
+        tick_positions = np.nonzero(np.diff(boxes))[0]
+        tick_labels = da.box.values[tick_positions]
 
         fig = plt.figure(figsize=figsize)
         ax = fig.add_subplot(111)
-        ax.plot(xcoord, da.values)
         ax.set_title(title)
-        ax.set_ylabel(str(da.name))
-
-        if real_depths:
-            ax.set_xlabel("Depth " + "(" + depth_unit + ")")
+        depth_label = "Depth (" + depth_unit + ")" if real_depths else "Corebox"
+        value_label = str(da.name) if value_label is None else value_label
+        if orientation == "vertical":
+            (line,) = ax.plot(values, depth_coord)
+            if fill:
+                value_limits = ax.get_xlim()
+                ax.fill_betweenx(
+                    depth_coord,
+                    value_limits[0],
+                    values,
+                    color=line.get_color(),
+                    alpha=fill_alpha,
+                )
+                ax.set_xlim(value_limits)
+            ax.set_xlabel(value_label)
+            ax.set_ylabel(depth_label)
+            if not real_depths:
+                ax.set_yticks(tick_positions, tick_labels.astype("str"))
+            ax.invert_yaxis()
         else:
-            ax.set_xticks(xtick_positions)
-            ax.set_xticklabels(xtick_labels.astype("str"))
-            ax.set_xlabel("Corebox")
+            (line,) = ax.plot(depth_coord, values)
+            if fill:
+                value_limits = ax.get_ylim()
+                ax.fill_between(
+                    depth_coord,
+                    value_limits[0],
+                    values,
+                    color=line.get_color(),
+                    alpha=fill_alpha,
+                )
+                ax.set_ylim(value_limits)
+            ax.set_xlabel(depth_label)
+            ax.set_ylabel(value_label)
+            if not real_depths:
+                ax.set_xticks(tick_positions, tick_labels.astype("str"))
 
         if print_fnames:
-            boxes = np.concatenate(([0], da.box.values))
-            filenames = [da.attrs["fname"][lab] for lab in xtick_labels]
+            filenames = [da.attrs["fname"][lab] for lab in tick_labels]
             label = "files:\n" + "\n".join(filenames)
             ax.text(0.05, -0.1, label, va="top", transform=ax.transAxes)
         plt.close(fig)
