@@ -1,32 +1,27 @@
 # REFINE <img src="docs/refine_logo.svg" align="right" height="138" alt="refine logo" />
 
-
-## Overview
-
 Python library for hyperspectral drill core data analysis.
 
 ## Installation
 
 Requires Python 3.12.3 or newer.
 
-REFFINE is currently actively developed and easiest way to install it is via [hatch](https://hatch.pypa.io/).
+REFINE is under active development.
 
 ```bash
-# From the root of the repository, create the development environment with the required packages:
-hatch env create dev
+git clone https://github.com/gtkfi/refine.git
+cd refine
+```
 
-# Then activate the virtual environment:
+Install from the repository root with [Hatch](https://hatch.pypa.io/):
+
+```bash
+hatch env create dev
 hatch shell dev
 ```
 
-## Machine learning
+Or with pip in a virtual environment:
 
-The dataset's `ml` accessor supports ROI-based HGB classification, box-grouped
-cross-validation, nested randomized tuning, and lazy class/probability prediction.
-See [the machine-learning workflow](docs/user_guide.qmd#machine-learning) for
-examples, input requirements, and evaluation caveats.
-
-## Development
-
-See the [developer guide](docs/developer_guide.md) for test commands,
-implementation notes, compatibility checks, and benchmarks.
+```bash
+python -m pip install .
+```

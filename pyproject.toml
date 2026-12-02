@@ -10,12 +10,25 @@ readme = "README.md"
 requires-python = ">=3.12.3"
 license = "MIT"
 keywords = []
+dependencies = [
+  "numpy>=1.26.4",
+  "dask[array,dataframe]>=2024.7.1",
+  "xarray>=2024.6.0",
+  "pillow>=10.4.0",
+  "scikit-image>=0.26.0",
+  "numba>=0.61.2",
+  "pandas>=2.2.3",
+  "distributed>=2026.1.2",
+  "matplotlib>=3.10.8",
+  "zarr>=3.1.5",
+  "rasterio==1.4.4",
+  "scikit-learn>=1.5.0",
+]
 authors = [
-  { name = "Juho Laitala", email = "juho.laitala@gtk.fi" },
-  { name="Kati Laakso", email="kati.laakso@gtk.fi" },
-  { name="Fahimeh Farahnakian", email="fahimeh.farahnakian@gtk.fi" },
-  { name = "Emmu Taivalsaari", email = "emmu.taivalsaari@gtk.fi" },
-
+  { name = "Juho Laitala" },
+  { name = "Kati Laakso" },
+  { name = "Emmu Taivalsaari" },
+  { name = "Fahimeh Farahnakian" },
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -24,16 +37,12 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
   "Programming Language :: Python :: Implementation :: CPython",
-  "Programming Language :: Python :: Implementation :: PyPy",
 ]
 
 [project.urls]
 Documentation = "https://github.com/gtkfi/refine"
-Issues = "https://github.com/gtkfi/refine"
+Issues = "https://github.com/gtkfi/refine/issues"
 Source = "https://github.com/gtkfi/refine"
-
-[tool.hatch.version]
-path = "src/refine/__about__.py"
 
 [tool.hatch.envs.types]
 extra-dependencies = [
@@ -43,56 +52,18 @@ extra-dependencies = [
 [tool.hatch.envs.types.scripts]
 check = "mypy --install-types --non-interactive {args:src/refine tests}"
 
-[tool.hatch.envs.default]
-dependencies = [
-  "numpy>=1.26.4",
-  "dask>=2024.7.1",
-  "xarray>=2024.6.0",
-  "pillow>=10.4.0",
-  "scikit-image>=0.26.0",
-  "numba>=0.61.2",
-  "pandas>=2.2.3",
-  "distributed>=2026.1.2",
-  "matplotlib>=3.10.8",
-  "zarr>=3.1.5",
-  "rasterio==1.4.4",
-  "scikit-learn>=1.5.0"
-]
-
 [tool.hatch.envs.dev]
 dependencies = [
   "notebook",
   "ipykernel",
   "ruff",
-  "numpy>=1.26.4",
-  "dask>=2024.7.1",
-  "xarray>=2024.6.0",
-  "pillow>=10.4.0",
-  "scikit-image>=0.26.0",
-  "numba>=0.61.2",
-  "pandas>=2.2.3",
-  "distributed>=2026.1.2",
-  "matplotlib>=3.10.8",
-  "zarr>=3.1.5",
-  "rasterio==1.4.4",
-  "scikit-learn>=1.5.0"
 ]
 
 [tool.hatch.envs.test]
 dependencies = [
-  "dask>=2024.7.1",
   "hypothesis",
-  "matplotlib>=3.10.8",
-  "numba>=0.61.2",
-  "numpy>=1.26.4",
-  "pandas>=2.2.3",
-  "pyarrow",
   "pytest",
   "pytest-cov",
-  "rasterio==1.4.4",
-  "scikit-learn>=1.5.0",
-  "scikit-image>=0.26.0",
-  "xarray>=2024.6.0",
 ]
 
 [tool.hatch.envs.test.scripts]
