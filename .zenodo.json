@@ -1,0 +1,35 @@
+{
+    "title": "REFINE",
+    "description": "Python package for scalable hyperspectral drill core data analysis.",
+    "creators": [
+        {
+            "name": "Laitala, Juho",
+            "orcid": "0000-0002-8420-2173",
+            "affiliation": "Geological Survey of Finland"
+        },
+        {
+            "name": "Laakso, Kati",
+            "orcid": "0000-0002-4160-3452",
+            "affiliation": "Geological Survey of Finland"
+        },
+        {
+            "name": "Taivalsaari, Emmu",
+            "orcid": "0009-0002-8037-6130",
+            "affiliation": "Geological Survey of Finland"
+        },
+        {
+            "name": "Farahnakian, Fahimeh",
+            "orcid": "0000-0002-7672-9346",
+            "affiliation": "Geological Survey of Finland"
+        }
+    ],
+    "version": "2026.12.3",
+    "upload_type": "software",
+    "access_right": "open",
+    "license": "mit",
+    "language": "eng",
+    "keywords": [
+        "hyperspectral imaging",
+        "drill core"
+    ]
+}

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "refine"
-version = "2026.2.4"
+version = "2026.12.3"
 description = 'Python package for hyperspectral drill core analysis'
 readme = "README.md"
 requires-python = ">=3.12.3"
