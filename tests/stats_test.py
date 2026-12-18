@@ -96,6 +96,78 @@ def test_box_stats_rejects_extra_dimensions(box_values):
         box_values.expand_dims(wl=[800]).stats.box_stats()
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+def test_hole_stats_pools_pixels_in_first_seen_order(box_values, chunked):
+    values = xr.concat([box_values, box_values.isel(box=[1])], dim="box")
+    values = values.assign_coords(hole=("box", [8, 3, 8]))
+    values.attrs["hole_num_to_name"] = {"8": "DDH-8"}
+    if chunked:
+        values = values.chunk({"box": 1, "line": 1, "sample": 2})
+
+    result = values.stats.hole_stats(quantiles=[1, 0.5, 0.125, 0, 0.125])
+    assert result.columns.tolist() == [
+        "hole",
+        "hole_alias",
+        "mean",
+        "min",
+        "max",
+        "std",
+        "q0",
+        "q12.5",
+        "q25",
+        "q50",
+        "q75",
+        "q100",
+        "iqr",
+        "count",
+    ]
+    assert result.hole.tolist() == [8, 3]
+    assert result.hole_alias.tolist() == ["DDH-8", "3"]
+    assert result["count"].tolist() == [8, 3]
+    pooled = [0, 1, 2, 3, 4, 10, 20, 30]
+    np.testing.assert_allclose(result["mean"], [np.mean(pooled), 20])
+    np.testing.assert_allclose(result["std"], [np.std(pooled), np.std([10, 20, 30])])
+    np.testing.assert_array_equal(
+        result[["min", "q0", "max", "q100"]], [[0, 0, 30, 30], [10, 10, 30, 30]]
+    )
+    np.testing.assert_allclose(result.iqr, result.q75 - result.q25)
+    np.testing.assert_allclose(
+        result.loc[0, ["q12.5", "q25", "q50", "q75"]].to_numpy(dtype=float),
+        np.quantile(pooled, [0.125, 0.25, 0.5, 0.75]),
+    )
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_hole_stats_empty_and_single_pixel(chunked):
+    values = xr.DataArray(
+        [[[np.nan, np.nan]], [[np.nan, 7.0]]],
+        dims=("box", "line", "sample"),
+        coords={"hole": ("box", [1, 2])},
+    )
+    if chunked:
+        values = values.chunk({"sample": 1})
+    result = values.stats.hole_stats()
+    assert result["count"].tolist() == [0, 1]
+    assert result.drop(columns=["hole", "hole_alias", "count"]).iloc[0].isna().all()
+    assert result.loc[1, "q25"] == result.loc[1, "q50"] == result.loc[1, "q75"] == 7
+    assert result.loc[1, "std"] == result.loc[1, "iqr"] == 0
+
+
+@pytest.mark.parametrize("hole", [None, ("line", [1, 2]), ("box", [1, np.nan])])
+def test_hole_stats_requires_valid_hole_coordinate(box_values, hole):
+    if hole is not None:
+        box_values = box_values.assign_coords(hole=hole)
+    with pytest.raises(ValueError, match="hole"):
+        box_values.stats.hole_stats()
+
+
+@pytest.mark.parametrize("level", [-1, 1.1, np.nan, np.inf, "0.25"])
+def test_hole_stats_rejects_invalid_quantiles(box_values, level):
+    values = box_values.assign_coords(hole=("box", [1, 1]))
+    with pytest.raises(ValueError, match="quantiles"):
+        values.stats.hole_stats(quantiles=[level])
+
+
 @pytest.mark.parametrize("shape", [(4, 3), (3, 4), (3, 3)])
 @pytest.mark.parametrize("shallow_end", ["top", "bottom"])
 @pytest.mark.parametrize("mode", ["max", "min"])
