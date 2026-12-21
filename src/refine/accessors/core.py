@@ -1,9 +1,12 @@
+from collections.abc import Sequence
+from typing import Literal
+
 import dask.array as da
 import numpy as np
 import xarray as xr
 from numpy.typing import NDArray
 from skimage.measure import label, regionprops_table
-from skimage.morphology import disk, erosion, opening, remove_small_holes
+from skimage.morphology import dilation, disk, erosion, opening, remove_small_holes
 
 
 def _flip_dim(ds: xr.Dataset, dim: str) -> xr.Dataset:
@@ -259,6 +262,29 @@ def _erode_mask(mask: NDArray[np.bool_], disk_size: int) -> NDArray[np.bool_]:
     opened_mask = erosion(mask, selem)
 
     return opened_mask
+
+
+def _dilate_mask(mask: NDArray[np.bool_], disk_size: float) -> NDArray[np.bool_]:
+    """Expand a Boolean mask with a disk of the given pixel radius."""
+    return dilation(mask, disk(disk_size))
+
+
+def _remove_border_regions(
+    mask: NDArray[np.bool_],
+    edges: Sequence[Literal["top", "bottom", "left", "right"]],
+    connectivity: int,
+) -> NDArray[np.bool_]:
+    """Remove connected foreground components touching the selected edges."""
+    regions = np.asarray(label(mask, connectivity=connectivity))
+    borders = {
+        "top": regions[0, :],
+        "bottom": regions[-1, :],
+        "left": regions[:, 0],
+        "right": regions[:, -1],
+    }
+    border_labels = np.unique(np.concatenate([borders[edge] for edge in edges]))
+    border_labels = border_labels[border_labels != 0]
+    return mask & ~np.isin(regions, border_labels)
 
 
 def _open_mask(mask: NDArray[np.bool_], disk_size: int) -> NDArray[np.bool_]:
@@ -729,6 +755,117 @@ class Core:
         )
 
         ds["mask"] = eroded_masks
+
+        return ds
+
+    def dilate_mask(self, width_factor: float = 0.1) -> xr.Dataset:
+        """Expand each core mask using a width-scaled disk footprint.
+
+        Set a pixel to True when its disk-shaped neighbourhood contains any
+        foreground pixel, expanding regions into the surrounding background.
+        Only the mask is expanded; reflectance values are not changed.
+
+        The disk radius is ``core_width_px * width_factor`` pixels. Existing
+        core widths are reused; otherwise they are computed from the masks.
+
+        Args:
+            width_factor: Finite, non-negative scale relative to core width.
+                Defaults to 0.1. Zero leaves the oriented masks unchanged.
+
+        Returns:
+            Dataset with updated Boolean masks, computed lazily per box.
+            Use a copy of the input to preserve its original masks.
+
+        Raises:
+            ValueError: If width_factor is negative or non-finite.
+
+        Warning:
+            Dilation can include background pixels and merge neighbouring slots.
+        """
+        if not np.isfinite(width_factor) or width_factor < 0:
+            raise ValueError("width_factor must be finite and non-negative")
+
+        ds = self._obj
+
+        if "core_width_px" not in ds.data_vars:
+            ds = ds.core.compute_core_width()
+
+        mask = ds.mask.chunk({"box": 1})
+        disk_size = ds.core_width_px * width_factor
+
+        ds["mask"] = xr.apply_ufunc(
+            _dilate_mask,
+            mask,
+            disk_size,
+            input_core_dims=[["line", "sample"], []],
+            output_core_dims=[["line", "sample"]],
+            vectorize=True,
+            dask="parallelized",
+            output_dtypes=[np.bool_],
+        )
+
+        return ds
+
+    def remove_border_regions(
+        self,
+        edges: Sequence[Literal["top", "bottom", "left", "right"]] = (
+            "top", "bottom", "left", "right",
+        ),
+        connectivity: int = 1,
+    ) -> xr.Dataset:
+        """Remove entire mask regions touching selected image edges.
+
+        Label connected foreground regions in each box's mask and remove every
+        region containing a pixel on a selected edge. All pixels in those
+        regions are set to False, not just the pixels on the edge. Regions
+        that do not touch the selected edges are retained.
+
+        Args:
+            edges: Nonempty sequence of edges to check. Defaults to all four.
+                In the oriented mask, top/bottom are the first/last line and
+                left/right are the first/last sample.
+            connectivity: 1 for 4-connected pixels (default), or 2 for
+                8-connected pixels including diagonal contact.
+
+        Returns:
+            Dataset with updated Boolean masks, computed lazily per box.
+            Reflectance and unrelated variables are preserved apart from normal
+            orientation. Use a copy of the input to preserve original masks.
+
+        Raises:
+            ValueError: If edges are empty or unknown, or connectivity is not
+                an integer equal to 1 or 2.
+
+        Warning:
+            Legitimate core touching a selected edge is also removed, including
+            any core connected to a border artefact.
+        """
+        if (
+            isinstance(edges, str)
+            or not edges
+            or any(edge not in ("top", "bottom", "left", "right") for edge in edges)
+        ):
+            raise ValueError(
+                "edges must be a nonempty sequence of top, bottom, left, or right"
+            )
+        if (
+            isinstance(connectivity, (bool, np.bool_))
+            or not isinstance(connectivity, (int, np.integer))
+            or connectivity not in (1, 2)
+        ):
+            raise ValueError("connectivity must be 1 (4-connected) or 2 (8-connected)")
+
+        ds = self._obj
+        ds["mask"] = xr.apply_ufunc(
+            _remove_border_regions,
+            ds.mask.chunk({"box": 1}),
+            input_core_dims=[["line", "sample"]],
+            output_core_dims=[["line", "sample"]],
+            kwargs={"edges": tuple(edges), "connectivity": connectivity},
+            vectorize=True,
+            dask="parallelized",
+            output_dtypes=[np.bool_],
+        )
 
         return ds
 
