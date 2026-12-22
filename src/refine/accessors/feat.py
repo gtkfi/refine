@@ -77,35 +77,123 @@ def _select_features(
     return selected_features
 
 
+def _validate_wavelengths(wl: NDArray) -> None:
+    if (
+        wl.ndim != 1
+        or wl.size == 0
+        or not np.isfinite(wl).all()
+        or not (np.diff(wl) > 0).all()
+    ):
+        raise ValueError("Dataset wavelengths must be finite and strictly increasing")
+
+
+def _validate_feature_windows(
+    wl: NDArray,
+    cr_wl_range: tuple[float, float],
+    feature_wl_range: tuple[float, float],
+) -> None:
+    for name, bounds in (
+        ("cr_wl_range", cr_wl_range),
+        ("feature_wl_range", feature_wl_range),
+    ):
+        if len(bounds) != 2 or not np.isfinite(bounds).all():
+            raise ValueError(f"{name} must contain two finite wavelength bounds")
+        if bounds[0] >= bounds[1]:
+            raise ValueError(f"{name} bounds must be strictly increasing")
+
+    if not (
+        cr_wl_range[0] <= feature_wl_range[0] and feature_wl_range[1] <= cr_wl_range[1]
+    ):
+        raise ValueError("feature_wl_range must lie within cr_wl_range")
+    if cr_wl_range[0] < wl[0] or cr_wl_range[1] > wl[-1]:
+        raise ValueError("cr_wl_range must lie within the dataset wavelength coverage")
+    for name, bounds in (
+        ("cr_wl_range", cr_wl_range),
+        ("feature_wl_range", feature_wl_range),
+    ):
+        count = np.count_nonzero((wl >= bounds[0]) & (wl <= bounds[1]))
+        if count < 3:
+            raise ValueError(
+                f"{name} {bounds} must contain at least three wavelength samples; "
+                f"found {count}"
+            )
+
+
+def _eligible_features(
+    features: pd.DataFrame, wl: NDArray, require_all: bool = False
+) -> pd.DataFrame:
+    """Filter references by sampling, resolving zero-width fitting windows."""
+    _validate_wavelengths(wl)
+    required_columns = {
+        "feature",
+        "association",
+        "absorption_type",
+        "feature_start_nm",
+        "feature_end_nm",
+        "cr_start_nm",
+        "cr_end_nm",
+    }
+    missing_columns = required_columns.difference(features.columns)
+    if missing_columns:
+        raise KeyError(
+            "Columns missing from feature_csv: " + ", ".join(sorted(missing_columns))
+        )
+    features = features.copy()
+    point_windows = (
+        features["feature_start_nm"] == features["feature_end_nm"]
+    ) & np.isfinite(features["feature_start_nm"])
+    for fitting_bound, continuum_bound in (
+        ("feature_start_nm", "cr_start_nm"),
+        ("feature_end_nm", "cr_end_nm"),
+    ):
+        features[fitting_bound] = features[fitting_bound].where(
+            ~point_windows, features[continuum_bound]
+        )
+
+    eligible, errors = [], []
+    for index, feature in enumerate(features.itertuples(index=False)):
+        try:
+            _validate_feature_windows(
+                wl,
+                (cast(float, feature.cr_start_nm), cast(float, feature.cr_end_nm)),
+                (
+                    cast(float, feature.feature_start_nm),
+                    cast(float, feature.feature_end_nm),
+                ),
+            )
+            if str(feature.absorption_type).lower() not in ("trough", "peak"):
+                raise ValueError('feature_type must be "trough" or "peak"')
+        except ValueError as error:
+            errors.append(f"Feature {feature.feature}: {error}")
+        else:
+            eligible.append(index)
+
+    if require_all and errors:
+        raise ValueError("Ineligible reference features:\n" + "\n".join(errors))
+    return features.iloc[eligible]
+
+
 def _feature_association_matrix(
-    feature_csv: str | Path, wl_range: Tuple[float, float]
+    feature_csv: str | Path, wavelengths: NDArray
 ) -> Tuple[NDArray, list, list]:
-    """Generates boolean feature association matrix based on the feature_csv and
-       given wavelength range.
+    """Build a feature-association matrix for sampling-eligible references.
 
     Feature association matrix has feature IDs (wavelengths in nm) in the x-axis
     and associated minerals or elements in the y-axis.
 
     Args:
         feature_csv (str | Path): Path to the csv file containing features.
-        wl_range (Tuple[float, float]): Tuple of floats that define the lower (wl_range[0]) and
-                                        upper (wl_range[1]) bounds of the wavelength range.
+        wavelengths: Finite, strictly increasing measured wavelengths in nm.
 
     Raises:
-        KeyError: Duplicate ID values for features within the feature_csv.
-        ValueError: wl_range doesn't contain upper or lower wl bound.
+        KeyError: Missing required CSV columns or duplicate eligible feature IDs.
+        ValueError: Invalid dataset wavelengths.
 
     Returns:
         Tuple[NDArray, list, list]: feature association matrix with matching x and y labels.
     """
-    if len(wl_range) != 2:
-        raise ValueError("Wavelength range needs to be defined with min and max bounds")
-
     feature_df = pd.read_csv(feature_csv, sep=";")
-    features = feature_df[["feature", "association"]]
-    features = features[
-        (features["feature"] > wl_range[0]) & (features["feature"] < wl_range[1])
-    ]
+    features = _eligible_features(feature_df, wavelengths)[["feature", "association"]]
 
     feature_dict = {}
 
@@ -154,33 +242,56 @@ class Feature:
         self,
         feature_csv: str | Path | None = None,
     ) -> Figure:
-        """Plots feature association matrix based on the feature_csv and dataset wavelength range.
+        """Plot reference associations supported by the measured wavelengths.
 
-        If feature_csv is not given, reference features will be used.
+        Eligible references have at least three measured wavelengths within
+        their fitting window, including its bounds. Zero-width reference fitting
+        windows use the continuum window instead. Fitting bounds must lie within
+        the continuum bounds, which must lie within the dataset's wavelength
+        extent. Eligibility describes sampling support, not feature detection.
 
         Args:
-            feature_csv (str | Path | None, optional): Path to the csv file containing features. Defaults to None.
+            feature_csv: Semicolon-separated reference CSV, defaulting to the
+                built-in table. Required columns are feature, association,
+                absorption_type ("trough" or "peak"), feature_start_nm,
+                feature_end_nm, cr_start_nm, and cr_end_nm. Wavelengths are in nm.
 
         Returns:
             Figure: Matplotlib figure containing the feature association matrix.
+                If no references are eligible, the figure displays a message.
+
+        Raises:
+            ValueError: Dataset wavelengths are not finite and strictly increasing.
+            KeyError: Required CSV columns are missing or eligible feature IDs
+                are duplicated.
         """
         if feature_csv is None:
             feature_csv = reference_features_path
 
-        min_wl = float(self._obj.wl[0])
-        max_wl = float(self._obj.wl[-1])
-
         arr, y_labels, x_labels = _feature_association_matrix(
-            feature_csv=feature_csv, wl_range=(min_wl, max_wl)
+            feature_csv=feature_csv, wavelengths=np.asarray(self._obj.wl.values)
         )
         n_rows = len(y_labels)
         n_cols = len(x_labels)
+
+        fig, ax = plt.subplots(figsize=(9, 7))
+        if n_cols == 0:
+            ax.text(
+                0.5,
+                0.5,
+                "No eligible reference features",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
+            ax.set_axis_off()
+            plt.close(fig)
+            return fig
 
         cmap = ListedColormap(["#bfbfbf", "#000000"])
         y_edges = np.arange(n_rows + 1) - 0.5
         x_edges = np.arange(n_cols + 1) - 0.5
 
-        fig, ax = plt.subplots(figsize=(9, 7))
         ax.pcolormesh(
             x_edges,
             y_edges,
@@ -276,9 +387,11 @@ class Feature:
         strictly increasing wavelengths, as in the spectral accessor.
 
         Args:
-            cr_wl_range: Continuum-removal bounds in nm, inclusive.
+            cr_wl_range: Continuum-removal bounds in nm, inclusive, within the
+                dataset's wavelength extent.
             feature_wl_range: Fitting bounds in nm, inclusive, within cr_wl_range.
-                At least three sampled wavelengths must fall within each range.
+                Both ranges must have finite, strictly increasing bounds and
+                contain at least three sampled wavelengths.
             feature_id: Nominal wavelength label, defaulting to the midpoint of
                 feature_wl_range. Must lie within feature_wl_range, inclusive.
                 This is not the fitted position.
@@ -309,38 +422,9 @@ class Feature:
         if feature_type not in ("trough", "peak"):
             raise ValueError('feature_type must be "trough" or "peak"')
 
-        for name, bounds in (
-            ("cr_wl_range", cr_wl_range),
-            ("feature_wl_range", feature_wl_range),
-        ):
-            if len(bounds) != 2 or not np.isfinite(bounds).all():
-                raise ValueError(f"{name} must contain two finite wavelength bounds")
-            if bounds[0] >= bounds[1]:
-                raise ValueError(f"{name} bounds must be strictly increasing")
-
-        if not (
-            cr_wl_range[0] <= feature_wl_range[0]
-            and feature_wl_range[1] <= cr_wl_range[1]
-        ):
-            raise ValueError("feature_wl_range must lie within cr_wl_range")
-
         wl = np.asarray(self._obj.wl.values)
-        if wl.size == 0 or not np.isfinite(wl).all() or not (np.diff(wl) > 0).all():
-            raise ValueError(
-                "Dataset wavelengths must be finite and strictly increasing"
-            )
-        if cr_wl_range[0] < wl[0] or cr_wl_range[1] > wl[-1]:
-            raise ValueError(
-                "cr_wl_range must lie within the dataset wavelength coverage"
-            )
-        for name, bounds in (
-            ("cr_wl_range", cr_wl_range),
-            ("feature_wl_range", feature_wl_range),
-        ):
-            if np.count_nonzero((wl >= bounds[0]) & (wl <= bounds[1])) < 3:
-                raise ValueError(
-                    f"{name} must contain at least three wavelength samples"
-                )
+        _validate_wavelengths(wl)
+        _validate_feature_windows(wl, cr_wl_range, feature_wl_range)
 
         if feature_id is None:
             feature_id = (feature_wl_range[0] + feature_wl_range[1]) / 2
@@ -365,41 +449,30 @@ class Feature:
     def _compute_features_from_df(
         self, features: pd.DataFrame, non_detection: Literal["nan", "zero"] = "nan"
     ) -> tuple[list[xr.DataArray], list[int], list[str]]:
-        """Computes features based on the input dataframe containing feature info.
-
-        Iterates over every feature in the input dataframe and computes it.
-        Each row in the features dataframe contains input/metadata for one feature.
+        """Compute features from an eligible, resolved reference dataframe.
 
         Args:
-            features (pd.DataFrame): Dataframe that contains info about computed features.
+            features: Validated reference rows with nonzero-width fitting windows.
+            non_detection: Strength value policy for rejected fits.
 
         Returns:
-            Tuple[list[xr.DataArray], list[int], list[str]]: Tuple that contains computed
-                                                             features and their ids and associations.
+            Computed feature arrays, feature IDs, and association labels.
         """
-        ds = self._obj
         computed_features, feature_ids, feature_associations = [], [], []
 
         for feature in features.itertuples(index=False):
             feature_start = cast(float, feature.feature_start_nm)
             feature_end = cast(float, feature.feature_end_nm)
-            if feature_start == feature_end:
-                feature_start = cast(float, feature.cr_start_nm)
-                feature_end = cast(float, feature.cr_end_nm)
+            da = self._compute_feature_array(
+                (cast(float, feature.cr_start_nm), cast(float, feature.cr_end_nm)),
+                (feature_start, feature_end),
+                str(feature.absorption_type).lower(),
+                non_detection=non_detection,
+            )
 
-            if (feature.cr_start_nm >= ds.wl.min().item()) and (
-                feature.cr_end_nm <= ds.wl.max().item()
-            ):
-                da = self._compute_feature_array(
-                    cast(tuple[float, float], (feature.cr_start_nm, feature.cr_end_nm)),
-                    cast(tuple[float, float], (feature_start, feature_end)),
-                    str(feature.absorption_type).lower(),
-                    non_detection=non_detection,
-                )
-
-                computed_features.append(da)
-                feature_ids.append(cast(int, feature.feature))
-                feature_associations.append(cast(str, feature.association))
+            computed_features.append(da)
+            feature_ids.append(cast(int, feature.feature))
+            feature_associations.append(cast(str, feature.association))
 
         return computed_features, feature_ids, feature_associations
 
@@ -410,13 +483,17 @@ class Feature:
         select_by_association: str | list[str] | None = None,
         non_detection: Literal["nan", "zero"] = "nan",
     ) -> xr.Dataset:
-        """Computes features based on input csv and selection.
+        """Compute eligible reference features from a semicolon-separated CSV.
 
-        Computes features based on feature_csv and selection which can be made with feature IDs or
-        with feature associations. Feature ID is integer that relates to the central position of
-        spectral feature. Association is a string, i.e. mineral or element name like "Ambibole" or "Nd3+".
-        If no feature_csv is given, built-in reference features will be computed.
-        If no selection is given, all features from the feature_csv will be computed.
+        With no selection, compute all eligible references from the built-in
+        table or feature_csv. Explicit ID or association selections raise
+        ValueError if any selected reference is ineligible, before computation.
+
+        Eligible references have at least three measured wavelengths within
+        their fitting window, including its bounds. Zero-width reference fitting
+        windows use the continuum window instead. Fitting bounds must lie within
+        the continuum bounds, which must lie within the dataset's wavelength
+        extent.
 
         Features marked ``peak`` use lower-hull subtraction and quadratic maxima.
         Their ``strength`` metric is peak height in input reflectance units.
@@ -427,7 +504,10 @@ class Feature:
         are not directly comparable.
 
         Args:
-            feature_csv (str | Path, optional): Path to file containing feature info. Defaults to reference_features_path.
+            feature_csv: Semicolon-separated reference CSV, defaulting to the
+                built-in table. Required columns are feature, association,
+                absorption_type ("trough" or "peak"), feature_start_nm,
+                feature_end_nm, cr_start_nm, and cr_end_nm. Wavelengths are in nm.
             select_by_id (int | list[int] | None, optional): Selected feature id(s). Defaults to None.
             select_by_association (str | list[str] | None, optional): Selected feature association(s). Defaults to None.
             non_detection: Strength for rejected fits: "nan" (default)
@@ -437,6 +517,11 @@ class Feature:
 
         Returns:
             xr.Dataset: Dataset containing computed features as DataArrays and their associations as coordinates.
+
+        Raises:
+            ValueError: Invalid wavelengths or non_detection policy, ineligible
+                explicitly selected references, or no eligible references.
+            KeyError: Required CSV columns are missing.
         """
         if non_detection not in ("nan", "zero"):
             raise ValueError('non_detection must be "nan" or "zero"')
@@ -448,6 +533,13 @@ class Feature:
             select_by_id=select_by_id,
             select_by_association=select_by_association,
         )
+        selected_features = _eligible_features(
+            selected_features,
+            np.asarray(self._obj.wl.values),
+            require_all=select_by_id is not None or select_by_association is not None,
+        )
+        if selected_features.empty:
+            raise ValueError("No eligible reference features to compute")
 
         computed_features, feature_ids, associations = self._compute_features_from_df(
             selected_features, non_detection=non_detection

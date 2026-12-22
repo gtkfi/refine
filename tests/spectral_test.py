@@ -703,3 +703,190 @@ def test_compute_feature_accepts_ids_inside_inclusive_bounds(feature_id) -> None
     )
     result = ds.feat.compute_feature((2180, 2220), (2190, 2210), feature_id=feature_id)
     assert result.feature.item() == feature_id
+
+
+@pytest.fixture
+def sampled_reference_features(tmp_path):
+    ds = xr.Dataset(
+        {
+            "reflectance": (
+                ("box", "line", "sample", "wl"),
+                [[[[0.5, 0.4, 0.5, 0.5, 0.4, 0.5]]]],
+            )
+        },
+        coords={"wl": [2190.0, 2200.0, 2210.0, 10900.0, 11200.0, 11800.0]},
+    )
+    rows = [
+        (2200, 2190, 2210, 2190, 2210),
+        (11215, 11215, 11215, 10900, 11800),
+        (4000, 3930, 4150, 3800, 4200),
+        (2195, 2190, 2200, 2190, 2210),
+        (2199, 2199, 2199, 2190, 2200),
+        (2210, 2190, 2210, 2180, 2220),
+    ]
+    frame = pd.DataFrame(
+        rows,
+        columns=[
+            "feature",
+            "feature_start_nm",
+            "feature_end_nm",
+            "cr_start_nm",
+            "cr_end_nm",
+        ],
+    )
+    frame["absorption_type"] = "trough"
+    frame["association"] = "test"
+    path = tmp_path / "features.csv"
+    frame.to_csv(path, sep=";", index=False)
+    return ds, path
+
+
+def test_reference_discovery_and_automatic_computation_use_sampled_windows(
+    sampled_reference_features,
+):
+    ds, path = sampled_reference_features
+    before = ds.copy(deep=True)
+    figure = ds.feat.show_available_features(path)
+    assert [label.get_text() for label in figure.axes[0].get_xticklabels()] == [
+        "2200",
+        "11215",
+    ]
+    result = ds.feat.compute_features(path)
+    assert result.feature.values.tolist() == [2200, 11215]
+    np.testing.assert_allclose(
+        result.spectral_features.sel(metric="position").values.ravel(),
+        [2200.0, 11350.0],
+    )
+    xr.testing.assert_identical(ds, before)
+
+
+def test_zero_width_reference_accepts_fractional_continuum_bounds(
+    sampled_reference_features,
+):
+    ds, path = sampled_reference_features
+    ds = ds.sel(wl=slice(2190, 2210)).reindex(
+        wl=[2189.0, 2190.0, 2200.0, 2210.0, 2211.0]
+    )
+    frame = pd.read_csv(path, sep=";").iloc[:1].copy()
+    frame["feature_start_nm"] = 2200
+    frame["feature_end_nm"] = 2200
+    frame["cr_start_nm"] = 2189.5
+    frame["cr_end_nm"] = 2210.5
+    frame.to_csv(path, sep=";", index=False)
+    figure = ds.feat.show_available_features(path)
+    assert [label.get_text() for label in figure.axes[0].get_xticklabels()] == ["2200"]
+    result = ds.feat.compute_features(path, select_by_id=2200)
+    expected = ds.feat.compute_feature(
+        (2189.5, 2210.5), (2189.5, 2210.5), association="test"
+    )
+    xr.testing.assert_identical(result, expected)
+    assert result.spectral_features.sel(metric="position").item() == pytest.approx(2200)
+
+
+@pytest.mark.parametrize("column", ["absorption_type", "association"])
+@pytest.mark.parametrize("method", ["show_available_features", "compute_features"])
+def test_reference_csv_reports_missing_columns(
+    sampled_reference_features,
+    column,
+    method,
+):
+    ds, path = sampled_reference_features
+    pd.read_csv(path, sep=";").drop(columns=column).to_csv(path, sep=";", index=False)
+    with pytest.raises(KeyError, match=column):
+        getattr(ds.feat, method)(path)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"select_by_id": [2200, 4000, 2195, 2199, 2210]},
+        {"select_by_association": "test"},
+    ],
+)
+def test_explicit_feature_selection_validates_all_before_computation(
+    sampled_reference_features,
+    selection,
+    monkeypatch,
+):
+    ds, path = sampled_reference_features
+
+    def unexpected_computation(*args, **kwargs):
+        pytest.fail("Feature computation started before validation finished")
+
+    monkeypatch.setattr(ds.feat, "_compute_feature_array", unexpected_computation)
+    with pytest.raises(ValueError) as error:
+        ds.feat.compute_features(path, **selection)
+    message = str(error.value)
+    for feature_id in (4000, 2195, 2199, 2210):
+        assert f"Feature {feature_id}:" in message
+    assert "found 0" in message
+    assert "found 2" in message
+    assert "wavelength coverage" in message
+    assert "Feature 2200:" not in message
+
+
+@pytest.mark.parametrize(
+    "updates, message",
+    [
+        ({"feature_start_nm": 2210, "feature_end_nm": 2190}, "strictly increasing"),
+        ({"cr_start_nm": 2210, "cr_end_nm": 2190}, "strictly increasing"),
+        ({"feature_start_nm": np.inf}, "two finite"),
+        ({"feature_start_nm": np.inf, "feature_end_nm": np.inf}, "two finite"),
+        ({"feature_start_nm": -np.inf, "feature_end_nm": -np.inf}, "two finite"),
+        ({"cr_end_nm": np.inf}, "two finite"),
+        ({"cr_start_nm": 2195}, "within cr_wl_range"),
+        ({"absorption_type": "unknown"}, "feature_type"),
+    ],
+)
+def test_reference_eligibility_rejects_invalid_definitions(
+    sampled_reference_features,
+    updates,
+    message,
+):
+    ds, path = sampled_reference_features
+    frame = pd.read_csv(path, sep=";").iloc[:1].copy()
+    for column, value in updates.items():
+        frame[column] = value
+    frame.to_csv(path, sep=";", index=False)
+    figure = ds.feat.show_available_features(path)
+    assert "No eligible reference features" in figure.axes[0].texts[0].get_text()
+    with pytest.raises(ValueError, match=message):
+        ds.feat.compute_features(path, select_by_id=2200)
+
+
+def test_no_eligible_reference_features_has_clear_result(sampled_reference_features):
+    ds, path = sampled_reference_features
+    frame = pd.read_csv(path, sep=";").iloc[2:3]
+    frame.to_csv(path, sep=";", index=False)
+    figure = ds.feat.show_available_features(path)
+    assert "No eligible reference features" in figure.axes[0].texts[0].get_text()
+    with pytest.raises(ValueError, match="No eligible reference features"):
+        ds.feat.compute_features(path)
+    with pytest.raises(ValueError, match="No eligible reference features"):
+        ds.feat.compute_features(path, select_by_id=999)
+
+
+@pytest.mark.parametrize(
+    "wavelengths",
+    [
+        [],
+        [2190.0, np.nan, 2210.0],
+        [2190.0, 2200.0, 2200.0],
+        [2210.0, 2200.0, 2190.0],
+    ],
+)
+@pytest.mark.parametrize(
+    "method", ["show_available_features", "compute_features", "compute_feature"]
+)
+def test_feature_eligibility_requires_valid_wavelengths(
+    sampled_reference_features,
+    wavelengths,
+    method,
+):
+    ds, path = sampled_reference_features
+    ds = ds.isel(wl=slice(0, len(wavelengths))).assign_coords(wl=wavelengths)
+    with pytest.raises(ValueError, match="finite and strictly increasing"):
+        if method == "compute_feature":
+            ds.feat.compute_feature((2190, 2210), (2190, 2210))
+        else:
+            getattr(ds.feat, method)(path)
