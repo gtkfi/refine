@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import xarray as xr
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 import refine  # noqa: F401
 from refine.accessors.downhole import compute_depth
@@ -620,7 +621,7 @@ def test_continuous_overlay_restores_and_rotates_both_layers(
             ),
         )
     assert axes.get_ylim() == ((0, 2) if yincrease else (2, 0))
-    figure.canvas.draw()
+    FigureCanvasAgg(figure).draw()
     bounds = axes.get_window_extent()
     assert bounds.width / bounds.height == pytest.approx(3 / 2)
     xr.testing.assert_identical(oriented, before)
@@ -647,8 +648,9 @@ def test_box_overlay_background_alpha_is_independent(
         assert foreground_image.get_alpha() == 0.6
     else:
         assert foreground_image.get_array()[0, 1, 3] == 0.6
-    figure.canvas.draw()
-    rendered, *_ = background_image.make_image(figure.canvas.get_renderer())
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    rendered, *_ = background_image.make_image(canvas.get_renderer())
     assert rendered[:, :, 3].max() / 255 == pytest.approx(background_alpha, abs=1 / 255)
     if background == "mask":
         assert np.any(rendered[:, :, 3] == 0)
